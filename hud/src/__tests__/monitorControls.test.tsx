@@ -28,6 +28,72 @@ afterEach(() => {
   root.remove()
 })
 
+function readoutToggle(expanded: boolean) {
+  const label = expanded ? 'Collapse camera parameters' : 'Expand camera parameters'
+  const toggle = root.querySelector<HTMLButtonElement>(`.readouts [aria-label="${label}"]`)
+  expect(toggle?.getAttribute('aria-expanded')).toBe(String(expanded))
+  return toggle!
+}
+
+function expandReadouts() {
+  act(() => readoutToggle(false).click())
+}
+
+it('starts with a live focal summary and expands to the four camera parameters', () => {
+  mountHud()
+  act(() => controller.local({ camera: { focalLengthMm: 36.2 } }))
+  const summary = readoutToggle(false)
+  expect(root.querySelectorAll('.readouts.collapsed button')).toHaveLength(1)
+  expect(summary.querySelector('small')?.textContent).toBe('FOCAL')
+  expect(summary.querySelector('strong')?.textContent).toBe('36.2 mm')
+  expect(summary.querySelector('svg')).not.toBeNull()
+
+  expandReadouts()
+  const labels = root.querySelectorAll('.readouts.expanded button small')
+  expect([...labels].map((label) => label.textContent)).toEqual(['FOCAL', 'FILMBACK', 'FOCUS', 'IRIS'])
+  expect(readoutToggle(true).querySelector('svg')).not.toBeNull()
+})
+
+it.each([
+  ['FOCAL', 'LENS', '[data-readout="focal"] input'],
+  ['FILMBACK', 'CAMERA', '.list-item.selected'],
+  ['FOCUS', 'LENS', '[data-readout="focus"] input'],
+  ['IRIS', 'LENS', '[data-readout="iris"] input'],
+])('collapses the strip and focuses %s in the %s panel', (label, panel, control) => {
+  mountHud()
+  expandReadouts()
+  const parameter = [...root.querySelectorAll<HTMLButtonElement>('.readouts button')].find(
+    (button) => button.querySelector('small')?.textContent === label,
+  )
+  act(() => parameter!.click())
+  readoutToggle(false)
+  const settings = root.querySelector(`.panel.left[aria-label="${panel}"]`)
+  expect(settings).not.toBeNull()
+  expect(document.activeElement).toBe(settings!.querySelector(control))
+})
+
+it('dismisses camera parameters with the chevron, an outside press, or Escape', () => {
+  mountHud()
+  expandReadouts()
+  act(() => readoutToggle(true).click())
+  expandReadouts()
+
+  act(() => {
+    readoutToggle(true).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  })
+  expect(root.querySelector('.readouts.expanded')).not.toBeNull()
+  act(() => {
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  })
+  expandReadouts()
+
+  act(() => {
+    readoutToggle(true).focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  })
+  expect(document.activeElement).toBe(readoutToggle(false))
+})
+
 it.each([
   ['Custom', 36, 20, '36×20 mm'],
   ['Unknown', 25.4, 19.1, '25.4×19.1 mm'],
@@ -37,6 +103,7 @@ it.each([
 ] as const)('displays %s filmback as %s × %s or its preset name', (filmbackName, filmWidthMm, filmHeightMm, expected) => {
   mountHud()
   act(() => controller.local({ camera: { filmbackName, filmWidthMm, filmHeightMm } }))
+  expandReadouts()
   const readout = [...root.querySelectorAll('.readouts button')].find(
     (button) => button.querySelector('small')?.textContent === 'FILMBACK',
   )

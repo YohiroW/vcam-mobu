@@ -22,10 +22,13 @@ using Json = nlohmann::json;
 using hud_test::eventually;
 using hud_test::require;
 
-void checkPaint(vcam::IHudRenderer& hud, const vcam::TestPatternSource& source, uint32_t width,
-                uint32_t height) {
+void resizeHud(vcam::IHudRenderer& hud, uint32_t width, uint32_t height) {
   hud.resize(width, height);
   hud.postHostMessageJson(vcam::HudBridge::viewport(width, height).dump());
+}
+
+void checkPaint(vcam::IHudRenderer& hud, const vcam::TestPatternSource& source, uint32_t width,
+                uint32_t height) {
   const auto layout = vcam::computeHudViewportLayout(width, height);
   uint64_t inspected = 0;
   require(eventually([&] {
@@ -45,7 +48,7 @@ void checkPaint(vcam::IHudRenderer& hud, const vcam::TestPatternSource& source, 
     const auto alphaAt = [&](uint32_t x, uint32_t y) { return pixels[size_t(y) * desc.Width + x] >> 24; };
     const auto chromeX = uint32_t((layout.safeLeft + 60) * layout.deviceScaleFactor);
     const auto chromeY = uint32_t((layout.safeTop + 32) * layout.deviceScaleFactor);
-    // Sample the top readout and clear viewfinder just beyond the center reticle.
+    // Sample the collapsed focal summary and the clear viewfinder just beyond the center reticle.
     if (alphaAt(chromeX, chromeY) == 0 || alphaAt(desc.Width * 55 / 100, desc.Height / 2) != 0) {
       return false;
     }
@@ -146,6 +149,7 @@ void checkTouches(vcam::IHudRenderer& hud, TouchResults& results, const vcam::Hu
 void checkPerformance(vcam::TestPatternSource& source, vcam::IHudRenderer& hud,
                       vcam::D3D11HudCompositor& compositor, uint32_t width, uint32_t height, int frames) {
   require(source.resize(width, height), "Resize test pattern");
+  resizeHud(hud, width, height);
   checkPaint(hud, source, width, height);
   vcam::MfH264Encoder encoder;
   vcam::EncoderConfig config{width, height, 60, 10'000'000, vcam::EncoderBackend::Auto};
@@ -219,6 +223,7 @@ void runHudE2ePerf(const char* hudDir) {
           "Offline HUD or layout probe did not start");
   auto snapshot = vcam::HudBridge{}.snapshot();
   auto& state = snapshot["state"];
+  state["camera"]["focalLengthMm"] = 36.2;
   // Exercise the widest bottom action label in every layout.
   state["modifiers"]["holdLocked"] = true;
   state["connection"].update({{"clientCount", 3}, {"viewerCount", 2}, {"queuedCount", 1},
@@ -230,7 +235,7 @@ void runHudE2ePerf(const char* hudDir) {
   state["bookmarks"] = Json::array({{{"id", "bm-1"}, {"name", "Wide"}, {"index", 1}, {"focalLengthMm", 35}}});
   hud->postHostMessageJson(snapshot.dump());
   for (const auto [width, height] : {std::pair{1024u, 768u}, {2388u, 1668u}, {1280u, 720u}, {2390u, 1170u}}) {
-    checkPaint(*hud, source, width, height);
+    resizeHud(*hud, width, height);
     const auto layout = vcam::computeHudViewportLayout(width, height);
     double previousTop = 0, previousRail = 0;
     for (double scale : {0.75, 1.0, 1.50}) {
@@ -251,6 +256,7 @@ void runHudE2ePerf(const char* hudDir) {
                                report.at("actions").get<double>(), report.at("gear").get<double>(),
                                report.at("reveal").get<double>(), report.at("clear").get<double>(),
                                report.at("minPanelClear").get<double>());
+      checkPaint(*hud, source, width, height);
       if (layout.deviceScaleFactor > 1 && scale >= 1) {
         checkTouches(*hud, results, layout, report);
       }

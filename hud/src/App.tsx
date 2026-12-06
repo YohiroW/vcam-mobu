@@ -150,7 +150,9 @@ export function App({ c }: { c: HudController }) {
             <>
               <TopBar s={s} open={openReadout} takes={() => setTab('takes')} hide={() => visibility(true)}>
                 {mockBar && (
-                  <MockBar c={c} {...{ device, setDevice, backdrop, setBackdrop }} onOpen={close} />
+                  <div class="topbar-right">
+                    <MockBar c={c} {...{ device, setDevice, backdrop, setBackdrop }} onOpen={close} />
+                  </div>
                 )}
               </TopBar>
               <div class="field">

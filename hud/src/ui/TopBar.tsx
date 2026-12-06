@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { HudState } from '../bridge/protocol'
 import { Icon } from './Controls'
 import { filmbackText, focusText, formatNumber, L } from './labels'
@@ -17,6 +18,35 @@ export function TopBar({
   children?: ComponentChildren
 }) {
   const { connection: c, camera, transport: t } = s
+  const [expanded, setExpanded] = useState(false)
+  const readouts = useRef<HTMLDivElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!expanded) {
+      return
+    }
+    function outside(event: PointerEvent) {
+      if (!readouts.current?.contains(event.target as Node)) {
+        setExpanded(false)
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        if (readouts.current?.contains(document.activeElement)) {
+          toggle.current?.focus()
+        }
+        setExpanded(false)
+      }
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [expanded])
+
   let peers = ''
   if ((c.clientCount ?? 0) > 1) {
     peers = `${c.hasControl ? 1 : 0} ${L.operator} · ${c.viewerCount ?? 0} ${L.viewer}`
@@ -39,17 +69,39 @@ export function TopBar({
     focus: focusText(camera.focusDistanceCm),
     iris: 'f/' + formatNumber(camera.aperture),
   }
+  function openParameter(key: Readout) {
+    setExpanded(false)
+    open(key)
+  }
+  const readoutState = expanded ? 'expanded' : 'collapsed'
   return (
     <header class="topbar">
-      <div class="readouts glass">
-        {(Object.keys(readings) as Readout[]).map((k) => (
-          <button key={k} onClick={() => open(k)}>
-            <small>{L[k]}</small>
-            <strong>{readings[k]}</strong>
+      <div class={'readouts-slot ' + readoutState}>
+        <div class={'readouts glass ' + readoutState} ref={readouts}>
+          {expanded && (Object.keys(readings) as Readout[]).map((k) => (
+            <button key={k} autoFocus={k === 'focal'} onClick={() => openParameter(k)}>
+              <small>{L[k]}</small>
+              <strong>{readings[k]}</strong>
+            </button>
+          ))}
+          <button
+            ref={toggle}
+            class="readout-toggle"
+            aria-label={expanded ? L.collapseReadouts : L.expandReadouts}
+            aria-expanded={expanded}
+            aria-describedby={expanded ? undefined : 'focal-summary'}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {!expanded && (
+              <span id="focal-summary">
+                <small>{L.focal}</small>
+                <strong>{readings.focal}</strong>
+              </span>
+            )}
+            <Icon name={expanded ? 'left' : 'right'} />
           </button>
-        ))}
+        </div>
       </div>
-      {children}
       <div class="status glass">
         <div class="clock">
           {peers ? <span class="peers">{peers}</span> : <small>{L.timecode}</small>}
@@ -72,6 +124,7 @@ export function TopBar({
           <Icon name="eye" />
         </button>
       </div>
+      {children}
     </header>
   )
 }

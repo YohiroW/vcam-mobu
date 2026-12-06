@@ -211,14 +211,49 @@ button,
   position: absolute;
   inset: 0 0 auto;
   height: var(--top);
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: stretch;
   gap: 8px;
 }
 .topbar {
   z-index: 2;
-  padding-right: var(--app-gear-clearance);
+}
+.readouts-slot,
+.topbar-right {
+  grid-row: 1;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.readouts-slot {
+  grid-column: 1;
+  justify-self: start;
+  height: 100%;
+  max-width: 100%;
+}
+.readouts-slot.collapsed {
+  min-width: min(calc(96px * var(--s)), 100%);
+}
+.readouts.collapsed {
+  flex: 1;
+}
+/* Bound the overlay in unzoomed safe-area coordinates. Its flex child can shrink inside it. */
+.readouts-slot.expanded {
+  grid-column: 1 / -1;
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: calc(100% - var(--app-gear-clearance));
+  z-index: 4;
+}
+.readouts.expanded {
+  background: rgba(12, 17, 22, 0.96);
+}
+.topbar-right {
+  grid-column: 3;
+  justify-self: end;
+  margin-right: var(--app-gear-clearance);
 }
 .mock-gear {
   position: absolute;
@@ -250,6 +285,7 @@ button,
   min-width: 0;
 }
 .readouts button,
+.readout-toggle > span,
 .pose > div,
 .clock,
 .stream {
@@ -271,6 +307,15 @@ button,
 }
 .readouts button:nth-child(2) {
   max-width: 17cqw;
+}
+.readouts .readout-toggle {
+  flex-direction: row;
+  align-items: center;
+  min-width: var(--touch);
+}
+.readouts.collapsed .readout-toggle {
+  flex: 1;
+  justify-content: space-between;
 }
 .readouts strong,
 .take-pill,
@@ -312,6 +357,9 @@ small,
   color: var(--muted);
 }
 .status {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: center;
   padding: 0 7px 0 14px;
   gap: 12px;
 }
@@ -382,8 +430,9 @@ small,
 }
 .reveal {
   position: absolute;
-  right: var(--app-gear-clearance);
+  left: 50%;
   top: 0;
+  transform: translateX(-50%);
   min-width: calc(var(--touch) * var(--s));
   min-height: calc(var(--touch) * var(--s));
   padding: calc(7px * var(--s));
@@ -865,8 +914,6 @@ select,
   top: auto;
   bottom: 0;
   height: var(--bottom);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 }
 .pose {
   justify-self: start;
@@ -1012,11 +1059,11 @@ select,
 .mock-sheet {
   position: absolute;
   top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 0;
   margin-top: 5px;
-  max-height: calc(100cqh - var(--st) - var(--sb) - var(--top) - var(--bottom) - 2 * var(--pad) - 12px);
+  max-height: calc((100cqh - var(--st) - var(--sb) - var(--top) - var(--bottom) - 2 * var(--pad) - 12px) / var(--s));
   width: 240px;
+  max-width: calc((100cqw - var(--sl) - var(--sr) - 2 * var(--pad) - var(--app-gear-clearance)) / var(--s));
   padding: 12px;
   display: grid;
   gap: 8px;
@@ -1078,6 +1125,9 @@ select,
   }
   .readouts button {
     padding: 0 8px;
+  }
+  .readouts button,
+  .readout-toggle > span {
     gap: 2px;
   }
   .readouts strong,
@@ -1103,9 +1153,6 @@ select,
   }
   .safe[data-bar-tight='true'] .readouts button {
     padding-inline: 5px;
-  }
-  .safe[data-bar-tight='true'] .readouts button:not(:nth-child(2)) {
-    flex: none;
   }
   .safe[data-bar-tight='true'] .mock-trigger .icon {
     display: none;
@@ -1209,6 +1256,33 @@ select,
     padding: 8px;
   }
 }
+@container (max-width: 720px) or ((max-width: 900px) and (height > 540px)) {
+  .safe {
+    --top: calc(72px * var(--s) + 4px);
+  }
+  .topbar {
+    grid-template-columns: var(--app-gear-clearance) minmax(0, 1fr) var(--app-gear-clearance);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 4px 0;
+  }
+  .mock-gear {
+    height: calc(36px * var(--s));
+  }
+  .readouts-slot,
+  .topbar-right {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .status {
+    max-width: 100%;
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .clock,
+  .stream {
+    flex: none;
+  }
+}
 @container (max-width: 660px) {
   .clock small,
   .actions > .hold .icon,
@@ -1216,21 +1290,11 @@ select,
   .timeline-pill > .icon {
     display: none;
   }
-  .topbar {
-    height: auto;
-    flex-wrap: wrap;
-    align-content: flex-start;
-  }
   .safe {
     --touch: 32px;
-    --top: calc(83px * var(--s));
     --bottom: calc(80px * var(--s));
     --dial: min(calc(44px * var(--s)), 10cqw);
     --rail: min(calc(43px * var(--s)), 11cqw);
-  }
-  .readouts,
-  .status {
-    height: 36px;
   }
   .readouts button:nth-child(2) {
     max-width: 33cqw;
@@ -1274,10 +1338,44 @@ select,
   .safe[data-panel='right'] .dial-right {
     visibility: hidden;
   }
-  .mock-sheet {
-    right: 0;
-    left: auto;
-    transform: none;
+}
+@container (max-width: 500px) {
+  .safe {
+    --top: calc(100px * var(--s) + 4px);
+  }
+  .topbar {
+    grid-template-rows: minmax(0, 1fr) calc(36px * var(--s));
+  }
+  .status {
+    display: grid;
+    grid-template-columns: minmax(var(--touch), 1fr) auto auto;
+    grid-template-areas: 'clock clock eye' 'take stream rec';
+    gap: 0 4px;
+  }
+  .clock {
+    grid-area: clock;
+    gap: 1px;
+  }
+  .eye {
+    grid-area: eye;
+  }
+  .take-pill {
+    grid-area: take;
+  }
+  .stream {
+    grid-area: stream;
+    gap: 1px;
+    padding-left: 4px;
+  }
+  .rec-tally {
+    grid-area: rec;
+  }
+  .readouts.expanded button {
+    padding-inline: 2px;
+  }
+  .readouts.expanded small {
+    font-size: 8px;
+    letter-spacing: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

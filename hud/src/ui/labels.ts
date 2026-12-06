@@ -2,6 +2,8 @@ import type { HudState } from '../bridge/protocol'
 
 export const L = {
   focal: 'FOCAL',
+  expandReadouts: 'Expand camera parameters',
+  collapseReadouts: 'Collapse camera parameters',
   filmback: 'FILMBACK',
   focus: 'FOCUS',
   iris: 'IRIS',

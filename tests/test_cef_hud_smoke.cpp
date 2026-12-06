@@ -81,11 +81,10 @@ void run(const char* hudDir, bool warp) {
   touch.points[0].valid = false;
   hud->sendTouch(touch);
   hud->cancelAllTouches();
-  // Tap the eye just inside the native Settings clearance. The real HUD must
-  // dispatch its visibility command through the subprocess bridge.
+  // Tap the eye at the right end of the centered status bar in this 1280x720 fixture.
   vcam::TouchMessage eye{
       vcam::TouchEventKind::Start,
-      {{.normX = 1180.f / 1280, .normY = 32.f / 720, .fingerId = 3, .normForce = 1, .valid = true}}};
+      {{.normX = 772.f / 1280, .normY = 32.f / 720, .fingerId = 3, .normForce = 1, .valid = true}}};
   hud->sendTouch(eye);
   eye.kind = vcam::TouchEventKind::End;
   hud->sendTouch(eye);

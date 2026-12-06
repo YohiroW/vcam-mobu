@@ -29,7 +29,13 @@ function bounds(element) {
   return { ...element.getBoundingClientRect().toJSON(), label: name(element) }
 }
 
+function checkCentered(box, width, label) {
+  const offset = box.left + box.width / 2 - width / 2
+  check(Math.abs(offset) < 1, label + ' off center by ' + offset + ' px')
+}
+
 function inspect(width, height, scale) {
+  check(one('.readouts.collapsed button[aria-expanded="false"]'), 'Expected collapsed camera parameters')
   const clusters = all('.readouts,.status,.rail,.dial,.stick-pad,.panel,.sequencer,.pose,.timeline-pill,.actions')
   const boxes = clusters.map(bounds)
   disjoint(boxes)
@@ -75,11 +81,13 @@ function inspect(width, height, scale) {
   const left = rect('.rail.left').left
   const right = width - rect('.rail.right').right
   const actions = width - rect('.actions').right
-  const gear = width - rect('.status').right
+  const status = rect('.status')
+  const gear = width - status.right
   check(left <= 16 && right <= 16 && actions <= 16 && rect('.readouts').top <= 16 &&
     height - rect('.actions').bottom <= 16 && width - rect('.bottom').right <= 16, 'Perimeter gap')
-  check(gear >= 48 && rect('.rail.right').top >= rect('.status').bottom + 8, 'Settings clearance')
-  check(Math.abs(rect('.timeline-pill').x + rect('.timeline-pill').width / 2 - width / 2) < 1, 'Timeline off center')
+  check(gear >= 48 && rect('.rail.right').top >= status.bottom + 8, 'Settings clearance')
+  checkCentered(status, width, 'Status')
+  checkCentered(rect('.timeline-pill'), width, 'Timeline')
   const side = (key) => all('.rail.' + key + ',.dial-' + key + ',.stick-' + key + ' .stick-pad,.panel.' + key)
     .map((element) => element.getBoundingClientRect())
   const leftEdge = Math.max(...side('left').map((box) => box.right))
@@ -96,6 +104,47 @@ async function click(element) {
   await frame()
 }
 
+async function auditReadouts(width, height) {
+  const summary = rect('.readouts.collapsed')
+  const focal = one('.readouts.collapsed strong')
+  check(focal.scrollWidth <= focal.clientWidth, 'Focal summary truncated')
+  const status = rect('.status')
+  await click(one('.readouts.collapsed button'))
+  const strip = one('.readouts.expanded')
+  check(strip, 'Camera parameters did not expand')
+  const buttons = [...strip.querySelectorAll('button')]
+  const labels = buttons.map((button) => button.querySelector('small')?.textContent || name(button))
+  check(labels.join('|') === 'FOCAL|FILMBACK|FOCUS|IRIS|Collapse camera parameters', 'Missing camera parameters')
+  const box = bounds(strip)
+  check(Math.abs(box.top - summary.top) < 1 && Math.abs(box.height - summary.height) < 1, 'Expanded strip height')
+  check(box.left >= 0 && box.right <= rect('.safe').right - 48, 'Expanded strip exceeds safe width')
+  checkCentered(rect('.status'), width, 'Expanded status')
+  check(Math.abs(rect('.status').left - status.left) < 1, 'Status shifted on expand')
+  disjoint(buttons.map(bounds))
+  for (const button of buttons) {
+    const box = bounds(button)
+    check(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= width - 48 &&
+      box.top >= 0 && box.bottom <= height, 'Expanded target outside usable viewport: ' + box.label)
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    check(button.contains(hit), 'Expanded target obscured: ' + box.label)
+  }
+  await click(strip.querySelector('button[aria-expanded="true"]'))
+  check(one('.readouts.collapsed button[aria-expanded="false"]'), 'Camera parameters did not collapse')
+}
+
+async function auditReveal(width) {
+  await click(one('.eye'))
+  const box = rect('.reveal')
+  const clearance = width - box.right
+  checkCentered(box, width, 'Reveal')
+  check(clearance >= 48, 'Reveal overlaps native Settings')
+  check(one('.reveal').contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+    'Reveal obscured')
+  await click(one('.reveal'))
+  check(one('.eye'), 'Reveal did not restore HUD')
+  return clearance
+}
+
 async function audit({ width, height, scale }) {
   await frame()
   check(Math.abs(rect('.screen').width - width) < 1 && Math.abs(rect('.screen').height - height) < 1,
@@ -103,6 +152,7 @@ async function audit({ width, height, scale }) {
   let minPanelClear = 100
   check(Number(one('.safe').style.getPropertyValue('--ui-scale')) === scale, 'Wrong UI scale')
   const baseline = inspect(width, height, scale)
+  await auditReadouts(width, height)
   const dialWidth = rect('.dial-left').width
   if (scale === 1) {
     const minimum = height <= 540 ? 60 : 90
@@ -133,14 +183,7 @@ async function audit({ width, height, scale }) {
     }
   }
   await click(one('.timeline-pill'))
-  await click(one('.eye'))
-  const reveal = width - rect('.reveal').right
-  check(reveal >= 48, 'Reveal overlaps native Settings')
-  const revealBox = rect('.reveal')
-  check(one('.reveal').contains(document.elementFromPoint(revealBox.x + revealBox.width / 2,
-    revealBox.y + revealBox.height / 2)), 'Reveal obscured')
-  await click(one('.reveal'))
-  check(one('.eye'), 'Reveal did not restore HUD')
+  const reveal = await auditReveal(width)
 
   // Use the rendered control centers to drive native, normalized CEF touch events from C++.
   function center(element) {
@@ -170,8 +213,8 @@ async function assertSticks(visible) {
 
 // Walk the actual stepper to catch collisions on either side of the compact-bar and stick breakpoints.
 async function auditScaleSteps({ width, height }) {
-  const menu = all('.rail.left .rail-key').find((button) => button.textContent === 'VIEWFINDER')
-  await click(menu)
+  const menu = () => all('.rail.left .rail-key').find((button) => button.textContent === 'VIEWFINDER')
+  await click(menu())
   for (let percent = 150; percent >= 75; percent -= 5) {
     const scale = percent / 100
     if (percent < 150) {
@@ -180,18 +223,20 @@ async function auditScaleSteps({ width, height }) {
     try {
       check(Number(one('.safe').style.getPropertyValue('--ui-scale')) === scale, 'Stepper scale mismatch')
       inspect(width, height, scale)
-      await click(menu)
+      await click(menu())
       inspect(width, height, scale)
+      await auditReadouts(width, height)
+      await auditReveal(width)
       await click(one('.timeline-pill'))
       inspect(width, height, scale)
       await click(one('.timeline-pill'))
-      await click(menu)
+      await click(menu())
     } catch (error) {
       throw new Error('Stepper at ' + scale + 'x: ' + error.message)
     }
   }
   check(one('[aria-label="Decrease UI scale"]').disabled, 'Lower scale bound')
-  await click(menu)
+  await click(menu())
 }
 
 const receive = window.vcamHud.onHostMessageJson
