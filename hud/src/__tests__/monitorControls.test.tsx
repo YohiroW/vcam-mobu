@@ -43,6 +43,18 @@ it.each([
   expect(readout?.querySelector('strong')?.textContent).toBe(expected)
 })
 
+it.each([
+  [1, 0, true, 'queue', undefined],
+  [1, 0, true, 'lock', 'LOCK'],
+  [1, 0, true, 'first-only', '1ST ONLY'],
+  [3, 2, true, 'lock', '1 OP · 2 VIEW'],
+  [2, 2, false, 'queue', '0 OP · 2 VIEW'],
+] as const)('shows peer status for %i clients, %i viewers, operator %s, %s', (clientCount, viewerCount, hasControl, controlPolicy, expected) => {
+  mountHud()
+  act(() => controller.local({ connection: { clientCount, viewerCount, hasControl, controlPolicy } }))
+  expect(root.querySelector('.status .peers')?.textContent).toBe(expected)
+})
+
 it('starts with both sticks visible and toggles them with one bottom-bar tap', () => {
   mountHud()
   expect(root.querySelector('.mock-gear')).toBeNull()

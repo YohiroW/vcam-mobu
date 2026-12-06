@@ -39,6 +39,8 @@ All names are case-sensitive. Numeric fields use finite JSON numbers. Frame indi
 | | `streamFps`, `poseHz` | Nonnegative delivered video frames/s and tracked poses/s. Zero means idle or unavailable. |
 | | `cameraName`, `captureTransport` | Strings for the active DCC camera and the host's capture transport. |
 | | `captureWidth`, `captureHeight` | Nonnegative integer capture dimensions in physical pixels. Zero is available for idle capture. |
+| | `clientCount`, `viewerCount`, `queuedCount` | Optional nonnegative integers. Viewers include every connected client without transform control. Queued clients are a subset of viewers. |
+| | `controlPolicy` | Optional `queue`, `lock` or `first-only`. The status bar shows operator and viewer counts for multiple clients, or the restricted policy for a single client. Older hosts may omit the session fields. |
 | `camera` | `focalLengthMm`, `filmWidthMm`, `filmHeightMm` | Positive millimetres. The focal control spans 10–300 mm. The sensor fields are the horizontal and vertical filmback dimensions. |
 | | `filmbackName`, `fovDeg` | Display name and horizontal field of view in degrees, 0–180. The mock computes `2 × atan(filmWidthMm / (2 × focalLengthMm))` in degrees. |
 | | `focusDistanceCm` | Positive centimetres in MotionBuilder scene space. The editable range is 20–5000 cm. Display is cm below 1 m and metres above. A host far-focus value of at least 100,000,000 cm displays INF. |

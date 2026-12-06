@@ -75,6 +75,12 @@ struct SetResolution {
   static constexpr auto type = "setResolution";
   uint32_t width{}, height{};
 };
+struct GatewayStatus {
+  static constexpr auto type = "gatewayStatus";
+  uint32_t connectedClients{}, viewerCount{}, queuedCount{};
+  bool hasOperator{};
+  std::string controlPolicy{"queue"};
+};
 struct SetCameraParams {
   static constexpr auto type = "setCameraParams";
   double focalLengthMm{}, filmWidthMm{}, filmHeightMm{}, focusDistance{}, aperture{};
@@ -154,6 +160,8 @@ struct FrameReady {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Heartbeat, seq)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetResolution, width, height)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GatewayStatus, connectedClients, viewerCount, queuedCount,
+                                                hasOperator, controlPolicy)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetCameraParams, focalLengthMm, filmWidthMm, filmHeightMm, focusDistance, aperture)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetModifiers, axisScale, posCutoff, rotCutoff, killRoll, hold, zeroOut)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Transport, action, frame, overrideTake)

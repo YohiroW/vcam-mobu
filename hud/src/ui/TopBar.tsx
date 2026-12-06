@@ -17,6 +17,14 @@ export function TopBar({
   children?: ComponentChildren
 }) {
   const { connection: c, camera, transport: t } = s
+  let peers = ''
+  if ((c.clientCount ?? 0) > 1) {
+    peers = `${c.hasControl ? 1 : 0} ${L.operator} · ${c.viewerCount ?? 0} ${L.viewer}`
+  } else if (c.controlPolicy === 'lock') {
+    peers = L.lock
+  } else if (c.controlPolicy === 'first-only') {
+    peers = L.firstOnly
+  }
   let status: string = L.live
   if (!c.dccConnected) {
     status = L.noDcc
@@ -44,8 +52,8 @@ export function TopBar({
       {children}
       <div class="status glass">
         <div class="clock">
-          <small>{L.timecode}</small>
-          <time>{t.timecode}</time>
+          {peers ? <span class="peers">{peers}</span> : <small>{L.timecode}</small>}
+          <time aria-label={L.timecode}>{t.timecode}</time>
         </div>
         <button class="take-pill" onClick={takes}>
           {t.takeName || L.takes}

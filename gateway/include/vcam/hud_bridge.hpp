@@ -2,6 +2,7 @@
 
 #include "vcam/ipc_protocol.hpp"
 #include "vcam/pose_math.hpp"
+#include "vcam/session_state.hpp"
 #include <chrono>
 #include <map>
 #include <string_view>
@@ -33,11 +34,12 @@ public:
   double uiScale() const;
   void receiveMobuState(const ipc::MobuState& state, bool hasCameraPose = true);
   void setConnected(bool connected);
+  void setSessionSummary(const SessionSummary& summary);
   void applyPose(IpcPosePacket& packet, const MobuCameraPose& pose);
   bool hasActiveJoystick() const noexcept;
   void applyJoystickOnlyPose(IpcPosePacket& packet);
   void resetInput();
-  void updateRates(double streamFps, double poseHz, bool hasControl, bool tracking);
+  void updateRates(double streamFps, double poseHz, bool tracking);
   void queueZeroPulse() { ++pendingZero_; }
 
 private:

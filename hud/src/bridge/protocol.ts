@@ -90,6 +90,12 @@ const connection = {
   captureHeight: count,
 }
 const camera = { ...lens, filmbackName: string, fovDeg: numeric(0, 180) }
+const session = {
+  clientCount: count,
+  viewerCount: count,
+  queuedCount: count,
+  controlPolicy: choices('queue', 'lock', 'first-only'),
+}
 const pose = { panDeg: finite, tiltDeg: finite, rollDeg: finite, positionCm: vector(finite, 3) }
 const modifiers = { ...motion, holdLocked: bool }
 const joysticks = {
@@ -126,7 +132,7 @@ const collections = {
 const active = { activeBookmarkId: (v: unknown): v is string | null => v === null || string(v) }
 const state = object(
   {
-    connection: object(connection),
+    connection: object(connection, session),
     camera: object(camera),
     pose: object(pose),
     modifiers: object(modifiers),
@@ -140,7 +146,7 @@ const state = object(
 const patch = object(
   {},
   {
-    connection: object({}, connection),
+    connection: object({}, { ...connection, ...session }),
     camera: object({}, camera),
     pose: object({}, pose),
     modifiers: object({}, modifiers),

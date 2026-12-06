@@ -74,6 +74,10 @@ HudBridge::HudBridge() {
              {{"dccConnected", false},
               {"trackingActive", false},
               {"hasControl", false},
+              {"clientCount", 0},
+              {"viewerCount", 0},
+              {"queuedCount", 0},
+              {"controlPolicy", "queue"},
               {"streamFps", 0},
               {"poseHz", 0},
               {"cameraName", ""},
@@ -461,6 +465,12 @@ void HudBridge::receiveMobuState(const ipc::MobuState& m, bool hasCameraPose) {
   }
 }
 
+void HudBridge::setSessionSummary(const SessionSummary& summary) {
+  patch({{"connection", {{"clientCount", summary.connectedClients}, {"viewerCount", summary.viewerCount},
+                         {"queuedCount", summary.queuedCount}, {"controlPolicy", toString(summary.controlPolicy)},
+                         {"hasControl", summary.operatorId.has_value()}}}});
+}
+
 void HudBridge::setConnected(bool connected) {
   if (!connected && state_["connection"]["dccConnected"] == true) {
     // Keep the last scene usable in standalone preview, including recall of its bookmarks.
@@ -546,10 +556,8 @@ void HudBridge::resetInput() {
   pendingZero_ = 0;
 }
 
-void HudBridge::updateRates(double fps, double poseHz, bool hasControl, bool tracking) {
-  patch(
-      {{"connection",
-        {{"hasControl", hasControl}, {"trackingActive", tracking}, {"streamFps", fps}, {"poseHz", poseHz}}}});
+void HudBridge::updateRates(double fps, double poseHz, bool tracking) {
+  patch({{"connection", {{"trackingActive", tracking}, {"streamFps", fps}, {"poseHz", poseHz}}}});
 }
 
 } // namespace vcam

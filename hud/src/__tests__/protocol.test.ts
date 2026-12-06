@@ -48,6 +48,19 @@ describe('v1 bridge', () => {
     expect(merged.camera).toBe(original.camera)
     expect(full.bookmarks).toHaveLength(1)
   })
+  it('accepts older snapshots and validates session telemetry in snapshots and patches', () => {
+    const { clientCount, viewerCount, queuedCount, controlPolicy, ...legacy } = snapshot.state.connection
+    expect(isHostMessage({ ...snapshot, state: { ...snapshot.state, connection: legacy } })).toBe(true)
+    for (const [fields, valid] of [
+      [{ clientCount, viewerCount, queuedCount, controlPolicy }, true],
+      [{ clientCount: 4, viewerCount: 3, queuedCount: 2, controlPolicy: 'lock' }, true],
+      [{ controlPolicy: 'first-only' }, true], [{ controlPolicy: 'first' }, false],
+      [{ viewerCount: 0.5 }, false], [{ queuedCount: -1 }, false], [{ clientCount: '2' }, false],
+    ] as const) {
+      expect(isHostMessage({ ...snapshot, state: { ...snapshot.state, connection: { ...legacy, ...fields } } })).toBe(valid)
+      expect(isHostMessage({ type: 'statePatch', version: 1, patch: { connection: fields } })).toBe(valid)
+    }
+  })
   it('validates UI scale in commands, complete snapshots and sparse patches', () => {
     expect(snapshot.state.viewfinder.uiScale).toBe(1)
     for (const [scale, valid] of [

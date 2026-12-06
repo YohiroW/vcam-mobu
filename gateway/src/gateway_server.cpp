@@ -171,7 +171,8 @@ struct GatewayServer::PeerSession {
   }
 };
 
-GatewayServer::GatewayServer() : webrtc_(std::make_unique<WebRtcHolder>()) {}
+GatewayServer::GatewayServer(HudRendererFactory createHudRenderer)
+    : createHudRenderer_(std::move(createHudRenderer)), webrtc_(std::make_unique<WebRtcHolder>()) {}
 GatewayServer::~GatewayServer() {
   stop();
 }
@@ -207,6 +208,7 @@ void GatewayServer::startHud() {
 
   std::lock_guard lock(hudMutex_);
   hudBridge_ = HudBridge{};
+  hudBridge_.setSessionSummary(sessionState_.summary());
   hudPrefsPath_ = config_.hudPrefsPath.empty()
       ? defaultHudPrefsPath()
       : fs::path(std::u8string(config_.hudPrefsPath.begin(), config_.hudPrefsPath.end()));
@@ -217,7 +219,7 @@ void GatewayServer::startHud() {
   hudPoseCount_ = 0;
   touchOwner_.reset();
   promptOwners_.clear();
-  auto renderer = createCefHudRenderer();
+  auto renderer = createHudRenderer_();
   if (!renderer) {
     logLine("[HUD] CEF support is unavailable in this build. Streaming video only.");
     return;
@@ -268,6 +270,7 @@ void GatewayServer::resetInputLocked() {
 }
 
 void GatewayServer::sendHudPrompt(const nlohmann::json& command) {
+  std::lock_guard arbitrationLock(arbitrationMutex_);
   const int16_t requestId = command["requestId"];
   const auto packet = buildStringPromptCommand(requestId, command["title"].get_ref<const std::string&>(),
                                                 command["defaultValue"].get_ref<const std::string&>());
@@ -277,14 +280,13 @@ void GatewayServer::sendHudPrompt(const nlohmann::json& command) {
     if (!hudRenderer_) {
       return;
     }
-    auto owner = touchOwner_ ? touchOwner_ : sessionState_.transformHolder();
+    auto owner = sessionState_.transformHolder();
     if (!owner) {
       owner = sessionState_.qualityOwner();
     }
-    std::lock_guard sessionsLock(sessionsMutex_);
     if (owner) {
-      if (auto it = sessions_.find(*owner); it != sessions_.end()) {
-        peer = it->second;
+      peer = findPeer(*owner);
+      if (peer) {
         promptOwners_[requestId] = *owner;
       }
     }
@@ -314,6 +316,7 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
     return;
   }
   if (type == "hudReady" || type == "requestState") {
+    hudBridge_.setSessionSummary(sessionState_.summary());
     hudRenderer_->postHostMessageJson(HudBridge::viewport(hudWidth_,hudHeight_).dump());
     hudRenderer_->postHostMessageJson(hudBridge_.snapshot().dump());
     hudBridge_.takePatch();
@@ -382,6 +385,8 @@ bool GatewayServer::start(const GatewayConfig& config) {
     lastResolution_.reset();
   }
   config_ = config;
+  sessionState_.setPolicy({config.controlPolicy, config.qualityPolicy, config.maxClients});
+  lastSessionSummary_.reset();
   config_.width = clampEvenDimension(config_.width);
   config_.height = clampEvenDimension(config_.height);
   config_.fps = std::clamp(config_.fps, 1u, 240u);
@@ -420,6 +425,8 @@ bool GatewayServer::start(const GatewayConfig& config) {
     }
     logLine(connected ? "[IPC] DCC connected" : "[IPC] DCC disconnected");
     if (connected) {
+      std::lock_guard arbitrationLock(arbitrationMutex_);
+      broadcastSessionSummary(true);
       std::lock_guard lock(resizeMutex_);
       if (lastResolution_) {
         controlServer_.sendJson(makeIpcJson(*lastResolution_));
@@ -555,9 +562,32 @@ void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
   const auto remoteAddr = wsPtr->remoteAddress().value_or("");
   session->remoteIp = remoteIpFromAddress(remoteAddr);
 
-  {
+  std::vector<uint64_t> siblings;
+  if (!session->remoteIp.empty()) {
     std::lock_guard lock(sessionsMutex_);
-    sessions_[playerId] = session;
+    for (const auto& [id, other] : sessions_) {
+      if (other->remoteIp == session->remoteIp) {
+        siblings.push_back(id);
+      }
+    }
+  }
+  for (const auto id : siblings) {
+    cleanupPeer(id, CleanupReason::StaleSibling);
+  }
+
+  {
+    std::lock_guard arbitrationLock(arbitrationMutex_);
+    bool ownsQuality{};
+    if (!sessionState_.tryConnectPlayer(playerId, ownsQuality)) {
+      logLine(std::format("[Session] Rejecting player {}: maxClients ({}) reached", playerId, config_.maxClients));
+      wsPtr->close();
+      return;
+    }
+    {
+      std::lock_guard lock(sessionsMutex_);
+      sessions_[playerId] = session;
+    }
+    broadcastSessionSummary();
   }
 
   logLine(std::format("[WS] Player {} connected from {}", playerId, remoteAddr));
@@ -654,21 +684,21 @@ bool GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
     } catch (const std::exception&) {
     }
   }
-  bool expired = false;
   {
     std::lock_guard lock(session->mutex);
     if (!session->closed && session->dc == dc) {
+      // Latch a failed channel for the watchdog. Retiring it inline could interrupt
+      // an ownership transition halfway through sending its revoke/grant pair.
+      const auto threshold = config_.dcSendFailureThreshold;
+      if (threshold && session->consecutiveDcSendFailures >= threshold) {
+        return sent;
+      }
       if (sent) {
         session->consecutiveDcSendFailures = 0;
       } else if (open || session->dcWasOpen) {
         ++session->consecutiveDcSendFailures;
-        expired = config_.dcSendFailureThreshold > 0 &&
-                  session->consecutiveDcSendFailures >= config_.dcSendFailureThreshold;
       }
     }
-  }
-  if (expired) {
-    cleanupPeer(session->playerId, CleanupReason::Watchdog);
   }
   return sent;
 }
@@ -829,18 +859,6 @@ void GatewayServer::handleSignallingText(const std::shared_ptr<PeerSession>& ses
 }
 
 void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& session) {
-  std::vector<uint64_t> siblings;
-  if (!session->remoteIp.empty()) {
-    std::lock_guard lock(sessionsMutex_);
-    for (const auto& [id, other] : sessions_) {
-      if (other != session && other->remoteIp == session->remoteIp) {
-        siblings.push_back(id);
-      }
-    }
-  }
-  for (const auto id : siblings) {
-    cleanupPeer(id, CleanupReason::StaleSibling);
-  }
   if (session->subscribed) {
     session->closeSubscription();
     releaseHudInput(session->playerId);
@@ -850,7 +868,6 @@ void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& se
     if (session->closed) {
       return;
     }
-    sessionState_.onPlayerConnected(session->playerId);
     session->subscribed = true;
   }
   refreshPeerStream();
@@ -1054,6 +1071,7 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
     if (!s || !running_.load(std::memory_order_acquire)) {
       return;
     }
+    std::lock_guard arbitrationLock(arbitrationMutex_);
     {
       std::lock_guard lock(s->mutex);
       if (s->closed || s->dcWasOpen) {
@@ -1110,6 +1128,7 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
 
 void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& session,
                                             std::span<const uint8_t> bytes) {
+  std::lock_guard arbitrationLock(arbitrationMutex_);
   {
     std::lock_guard lock(session->mutex);
     if (session->closed) {
@@ -1130,8 +1149,13 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       return;
     }
 
-    if (!sessionState_.onImplicitArKitTransform(session->playerId)) {
+    const auto result = sessionState_.onImplicitArKitTransformWithPolicy(session->playerId);
+    if (!result.hasControl) {
       return;
+    }
+    if (result.claimed) {
+      applyQualityNotifications(result.qualityNotifications);
+      broadcastSessionSummary();
     }
 
     const MobuCameraPose mobu = convertUePoseToMobu(pkt->matrix);
@@ -1148,11 +1172,6 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
         return;
       }
       if (hudRenderer_) {
-        if (touchOwner_ && *touchOwner_ != session->playerId) {
-          hudRenderer_->cancelAllTouches();
-          resetInputLocked();
-          touchOwner_.reset();
-        }
         hudBridge_.applyPose(ipcPose, mobu);
         ++hudPoseCount_;
         lastHudPose_ = std::chrono::steady_clock::now();
@@ -1203,37 +1222,36 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
     }
 
     if (const auto res = extractResolutionCommand(cmd); res.has_value()) {
-      logLine(std::format("[Command] Player {} requested resize {}x{}", session->playerId,
-                          res->width, res->height));
-      requestResolutionChange(static_cast<uint32_t>(res->width),
-                              static_cast<uint32_t>(res->height));
+      if (sessionState_.ownsQualityControl(session->playerId)) {
+        logLine(std::format("[Command] Player {} requested resize {}x{}", session->playerId, res->width, res->height));
+        requestResolutionChange(static_cast<uint32_t>(res->width), static_cast<uint32_t>(res->height));
+      } else {
+        logLine(std::format("[Command] Player {} resize ignored (no quality ownership)", session->playerId));
+      }
     }
 
     if (const auto ctrl = extractTransformControlRequest(cmd); ctrl.has_value()) {
-      const auto notifications =
-          sessionState_.requestTransformControl(session->playerId, ctrl->force);
-      for (const auto& note : notifications) {
+      const auto result = sessionState_.requestTransformControlWithPolicy(session->playerId, ctrl->force);
+      for (const auto& note : result.transformNotifications) {
         if (!note.hasControl) {
           releaseHudInput(note.playerId);
         }
-        std::shared_ptr<PeerSession> target;
-        {
-          std::lock_guard lock(sessionsMutex_);
-          if (auto it = sessions_.find(note.playerId); it != sessions_.end()) {
-            target = it->second;
-          }
-        }
-        if (target) {
+        if (auto target = findPeer(note.playerId)) {
           sendDcBinary(target, buildGrantTransformControlCommand(note.hasControl));
           logLine(std::format("[Control] Player {} -> VCamGrantTransformControl({})",
                               note.playerId, note.hasControl));
         }
       }
+      applyQualityNotifications(result.qualityNotifications);
+      broadcastSessionSummary();
     }
     return;
   }
 
   if (id == msg_id::kTouchStart || id == msg_id::kTouchEnd || id == msg_id::kTouchMove) {
+    if (!sessionState_.canControlTouch(session->playerId)) {
+      return;
+    }
     const auto touch = parseTouchMessage(bytes);
     if (!touch.has_value()) {
       return;
@@ -1243,14 +1261,7 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       if (session->closed) {
         return;
       }
-      const auto holder = sessionState_.transformHolder();
-      if (hudRenderer_ && holder == session->playerId && touchOwner_ && touchOwner_ != holder) {
-        hudRenderer_->cancelAllTouches();
-        resetInputLocked();
-        touchOwner_.reset();
-      }
-      if (hudRenderer_ && (!holder || holder == session->playerId) &&
-          (!touchOwner_ || touchOwner_ == session->playerId)) {
+      if (hudRenderer_) {
         touchOwner_ = session->playerId;
         hudRenderer_->sendTouch(*touch);
       }
@@ -1282,7 +1293,7 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
   }
 
   if (id == msg_id::kRequestQualityControl) {
-    // Preserve first quality owner policy (never steal from active owner).
+    // Report the policy's current owner. Repeated UE requests never transfer it.
     const bool owns = sessionState_.ownsQualityControl(session->playerId);
     sendDcBinary(session, buildQualityControlOwnership(owns));
     return;
@@ -1314,59 +1325,84 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
 }
 
 void GatewayServer::cleanupPeer(uint64_t playerId, CleanupReason reason) {
-  SessionState::DisconnectEffects effects;
+  std::lock_guard arbitrationLock(arbitrationMutex_);
+  const auto sess = findPeer(playerId);
+  if (!sess) {
+    return;
+  }
   {
-    std::lock_guard lock(sessionsMutex_);
-    auto it = sessions_.find(playerId);
-    if (it == sessions_.end()) {
-      return;
-    }
-    const auto& sess = it->second;
     std::lock_guard peerLock(sess->mutex);
     if (reason == CleanupReason::Watchdog && !sess->expired(config_, Clock::now())) {
       return;
     }
     if (reason == CleanupReason::StaleSibling) {
-      const bool stale = sess->iceState == IceState::Disconnected || !sess->ws || !sess->ws->isOpen() ||
+      const auto wsState = sess->ws->readyState();
+      const bool stale = sess->iceState == IceState::Disconnected ||
+                         wsState == rtc::WebSocket::State::Closing || wsState == rtc::WebSocket::State::Closed ||
                          (sess->dcWasOpen && (!sess->dc || !sess->dc->isOpen()));
       if (!stale) {
         return;
       }
     }
-    sess->closed = true;
-    sess->subscribed = false;
-    effects = sessionState_.onPlayerDisconnected(playerId);
-    retiredPeers_.push_back(sess);
-    sessions_.erase(it);
   }
+  const auto effects = sessionState_.onPlayerDisconnected(playerId);
   releaseHudInput(playerId);
   if (effects.promotedTransformHolder.has_value()) {
-    std::shared_ptr<PeerSession> target;
-    {
-      std::lock_guard lock(sessionsMutex_);
-      if (auto it = sessions_.find(effects.promotedTransformHolder->playerId);
-          it != sessions_.end()) {
-        target = it->second;
-      }
-    }
-    if (target) {
+    if (auto target = findPeer(effects.promotedTransformHolder->playerId)) {
       sendDcBinary(target, buildGrantTransformControlCommand(true));
       logLine(std::format("[Control] Promoted queued player {} -> VCamGrantTransformControl(true)",
                           effects.promotedTransformHolder->playerId));
     }
   }
-  if (effects.newQualityOwner.has_value()) {
-    std::shared_ptr<PeerSession> target;
-    {
-      std::lock_guard lock(sessionsMutex_);
-      if (auto it = sessions_.find(*effects.newQualityOwner); it != sessions_.end()) {
-        target = it->second;
+  // Unsubscribe can leave the data channel open. Deliver the final quality
+  // revocation before retiring that channel and releasing the arbitration lock.
+  applyQualityNotifications(effects.qualityUpdates);
+  {
+    std::lock_guard lock(sessionsMutex_);
+    std::lock_guard peerLock(sess->mutex);
+    sess->closed = true;
+    sess->subscribed = false;
+    retiredPeers_.push_back(sess);
+    sessions_.erase(playerId);
+  }
+  broadcastSessionSummary();
+}
+
+std::shared_ptr<GatewayServer::PeerSession> GatewayServer::findPeer(uint64_t playerId) {
+  std::lock_guard lock(sessionsMutex_);
+  const auto it = sessions_.find(playerId);
+  return it == sessions_.end() ? nullptr : it->second;
+}
+
+void GatewayServer::applyQualityNotifications(const std::vector<QualityControlNotification>& notifications) {
+  for (const auto& note : notifications) {
+    if (auto peer = findPeer(note.playerId)) {
+      if (sendDcBinary(peer, buildQualityControlOwnership(note.hasQuality))) {
+        logLine(std::format("[Quality] Player {} -> QualityControlOwnership({})", note.playerId, note.hasQuality));
       }
     }
-    if (target) {
-      sendDcBinary(target, buildQualityControlOwnership(true));
-    }
   }
+}
+
+void GatewayServer::broadcastSessionSummary(bool force) {
+  const auto summary = sessionState_.summary();
+  if (!force && summary == lastSessionSummary_) {
+    return;
+  }
+  // Before the first pose or explicit claim, the primary peer can have active
+  // touches and outstanding prompts even though there is no transform holder.
+  if (lastSessionSummary_ && !lastSessionSummary_->operatorId && lastSessionSummary_->qualityOwnerId &&
+      !sessionState_.canControlTouch(*lastSessionSummary_->qualityOwnerId)) {
+    releaseHudInput(*lastSessionSummary_->qualityOwnerId);
+  }
+  lastSessionSummary_ = summary;
+  {
+    std::lock_guard lock(hudMutex_);
+    hudBridge_.setSessionSummary(summary);
+    flushHudPatchLocked();
+  }
+  controlServer_.sendJson(makeIpcJson(ipc::GatewayStatus{summary.connectedClients, summary.viewerCount,
+      summary.queuedCount, summary.operatorId.has_value(), std::string(toString(summary.controlPolicy))}));
 }
 
 void GatewayServer::closeRetiredPeers() {
@@ -1441,7 +1477,7 @@ void GatewayServer::videoPumpLoop() {
             rateStart = tick;
           }
           const bool tracking = tick - lastHudPose_ < std::chrono::seconds(1);
-          hudBridge_.updateRates(streamFps, tracking ? poseHz : 0, sessionState_.transformHolder().has_value(), tracking);
+          hudBridge_.updateRates(streamFps, tracking ? poseHz : 0, tracking);
           flushHudPatchLocked();
           nextHudPatch = tick + std::chrono::milliseconds(33);
         }

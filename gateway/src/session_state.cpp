@@ -4,15 +4,106 @@
 
 namespace vcam {
 
-bool SessionState::onPlayerConnected(uint64_t playerId) {
+std::string_view toString(ControlPolicy policy) {
+  switch (policy) {
+    case ControlPolicy::Queue:
+      return "queue";
+    case ControlPolicy::Lock:
+      return "lock";
+    case ControlPolicy::FirstOnly:
+      return "first-only";
+  }
+  return {};
+}
+
+std::optional<ControlPolicy> parseControlPolicy(std::string_view value) {
+  for (auto policy : {ControlPolicy::Queue, ControlPolicy::Lock, ControlPolicy::FirstOnly}) {
+    if (value == toString(policy)) {
+      return policy;
+    }
+  }
+  return std::nullopt;
+}
+
+std::string_view toString(QualityPolicy policy) {
+  switch (policy) {
+    case QualityPolicy::FollowOperator:
+      return "operator";
+    case QualityPolicy::FirstConnected:
+      return "first";
+  }
+  return {};
+}
+
+std::optional<QualityPolicy> parseQualityPolicy(std::string_view value) {
+  for (auto policy : {QualityPolicy::FollowOperator, QualityPolicy::FirstConnected}) {
+    if (value == toString(policy)) {
+      return policy;
+    }
+  }
+  return std::nullopt;
+}
+
+SessionState::SessionState(SessionPolicyConfig policy) : policy_(policy) {}
+
+void SessionState::setPolicy(const SessionPolicyConfig& policy) {
+  std::lock_guard lock(mutex_);
+  policy_ = policy;
+  if (policy_.controlPolicy == ControlPolicy::FirstOnly) {
+    transformQueue_.clear();
+  }
+  updateQualityOwnerLocked();
+}
+
+SessionPolicyConfig SessionState::policy() const {
+  std::lock_guard lock(mutex_);
+  return policy_;
+}
+
+SessionSummary SessionState::summary() const {
+  std::lock_guard lock(mutex_);
+  const auto count = static_cast<uint32_t>(connectedPlayers_.size());
+  return {count, count - (transformHolder_ ? 1u : 0u), static_cast<uint32_t>(transformQueue_.size()),
+          transformHolder_, qualityOwner_, policy_.controlPolicy, policy_.qualityPolicy};
+}
+
+std::vector<QualityControlNotification> SessionState::updateQualityOwnerLocked() {
+  std::optional<uint64_t> next;
+  if (policy_.qualityPolicy == QualityPolicy::FollowOperator && transformHolder_) {
+    next = transformHolder_;
+  } else if (!connectedPlayers_.empty()) {
+    next = connectedPlayers_.front();
+  }
+  std::vector<QualityControlNotification> updates;
+  if (qualityOwner_ != next) {
+    if (qualityOwner_) {
+      updates.push_back({*qualityOwner_, false});
+    }
+    qualityOwner_ = next;
+    if (next) {
+      updates.push_back({*next, true});
+    }
+  }
+  return updates;
+}
+
+bool SessionState::tryConnectPlayer(uint64_t playerId, bool& ownsQualityOut) {
   std::lock_guard lock(mutex_);
   if (!isConnectedLocked(playerId)) {
+    if (policy_.maxClients > 0 && connectedPlayers_.size() >= policy_.maxClients) {
+      ownsQualityOut = false;
+      return false;
+    }
     connectedPlayers_.push_back(playerId);
+    updateQualityOwnerLocked();
   }
-  if (!qualityOwner_.has_value()) {
-    qualityOwner_ = playerId;
-  }
-  return *qualityOwner_ == playerId;
+  ownsQualityOut = qualityOwner_ == playerId;
+  return true;
+}
+
+bool SessionState::onPlayerConnected(uint64_t playerId) {
+  bool ownsQuality{};
+  return tryConnectPlayer(playerId, ownsQuality) && ownsQuality;
 }
 
 SessionState::DisconnectEffects SessionState::onPlayerDisconnected(uint64_t playerId) {
@@ -24,73 +115,75 @@ SessionState::DisconnectEffects SessionState::onPlayerDisconnected(uint64_t play
 
   if (transformHolder_.has_value() && *transformHolder_ == playerId) {
     transformHolder_.reset();
-    while (!transformQueue_.empty()) {
+    if (!transformQueue_.empty()) {
       const uint64_t nextHolder = transformQueue_.front();
       transformQueue_.pop_front();
-      if (isConnectedLocked(nextHolder)) {
-        transformHolder_ = nextHolder;
-        effects.promotedTransformHolder = TransformGrantNotification{nextHolder, true};
-        break;
-      }
+      transformHolder_ = nextHolder;
+      effects.promotedTransformHolder = TransformGrantNotification{nextHolder, true};
     }
   }
 
-  if (qualityOwner_.has_value() && *qualityOwner_ == playerId) {
-    qualityOwner_.reset();
-    if (!connectedPlayers_.empty()) {
-      qualityOwner_ = connectedPlayers_.front();
-      effects.newQualityOwner = qualityOwner_;
-    }
+  effects.qualityUpdates = updateQualityOwnerLocked();
+  if (!effects.qualityUpdates.empty()) {
+    effects.newQualityOwner = qualityOwner_;
   }
 
   return effects;
 }
 
 std::vector<TransformGrantNotification> SessionState::requestTransformControl(uint64_t playerId, bool force) {
+  return requestTransformControlWithPolicy(playerId, force).transformNotifications;
+}
+
+TransformRequestResult SessionState::requestTransformControlWithPolicy(uint64_t playerId, bool force) {
   std::lock_guard lock(mutex_);
-  std::vector<TransformGrantNotification> notifications;
+  TransformRequestResult result;
   if (!isConnectedLocked(playerId)) {
-    return notifications;
+    return result;
   }
 
-  if (!transformHolder_.has_value()) {
-    transformHolder_ = playerId;
-    eraseFromQueueLocked(playerId);
-    notifications.push_back({playerId, true});
-    return notifications;
+  if (transformHolder_ && transformHolder_ != playerId) {
+    if (!force || policy_.controlPolicy != ControlPolicy::Queue) {
+      if (policy_.controlPolicy != ControlPolicy::FirstOnly &&
+          std::ranges::find(transformQueue_, playerId) == transformQueue_.end()) {
+        transformQueue_.push_back(playerId);
+      }
+      result.transformNotifications.push_back({playerId, false});
+      return result;
+    }
+    result.transformNotifications.push_back({*transformHolder_, false});
   }
 
-  if (*transformHolder_ == playerId) {
-    notifications.push_back({playerId, true});
-    return notifications;
-  }
-
-  if (force) {
-    const uint64_t previousHolder = *transformHolder_;
-    transformHolder_ = playerId;
-    eraseFromQueueLocked(playerId);
-    notifications.push_back({previousHolder, false});
-    notifications.push_back({playerId, true});
-    return notifications;
-  }
-
-  if (std::ranges::find(transformQueue_, playerId) == transformQueue_.end()) {
-    transformQueue_.push_back(playerId);
-  }
-  notifications.push_back({playerId, false});
-  return notifications;
+  transformHolder_ = playerId;
+  eraseFromQueueLocked(playerId);
+  result.transformNotifications.push_back({playerId, true});
+  result.qualityNotifications = updateQualityOwnerLocked();
+  return result;
 }
 
 bool SessionState::onImplicitArKitTransform(uint64_t playerId) {
+  return onImplicitArKitTransformWithPolicy(playerId).hasControl;
+}
+
+ImplicitArKitResult SessionState::onImplicitArKitTransformWithPolicy(uint64_t playerId) {
   std::lock_guard lock(mutex_);
   if (!isConnectedLocked(playerId)) {
-    return false;
+    return {};
   }
   if (!transformHolder_.has_value()) {
     transformHolder_ = playerId;
     eraseFromQueueLocked(playerId);
+    return {true, updateQualityOwnerLocked(), true};
   }
-  return transformHolder_.has_value() && *transformHolder_ == playerId;
+  return {transformHolder_ == playerId, {}, false};
+}
+
+bool SessionState::canControlTouch(uint64_t playerId) const {
+  std::lock_guard lock(mutex_);
+  if (transformHolder_) {
+    return transformHolder_ == playerId;
+  }
+  return !connectedPlayers_.empty() && connectedPlayers_.front() == playerId;
 }
 
 void SessionState::recordArKitEvent() noexcept {

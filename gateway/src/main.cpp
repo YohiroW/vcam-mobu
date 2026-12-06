@@ -44,6 +44,9 @@ void printUsage(const char* argv0) {
             << "  --hud-dir <path>      Directory containing the built HUD index.html\n"
             << "  --hud-url <url>       Override the offscreen HUD entry URL\n"
             << "  --hud-scale <scale>   Initial HUD UI scale, 0.75..1.50 (default: saved scale or 1.00)\n"
+            << "  --control-policy <queue|lock|first-only>  Transform arbitration (default: queue)\n"
+            << "  --quality-policy <operator|first>         Resize ownership (default: operator)\n"
+            << "  --max-clients <n>     Maximum connected clients, 0 = unlimited (default: 8)\n"
             << "  --width <px>          Initial width (default: 1280)\n"
             << "  --height <px>         Initial height (default: 720)\n"
             << "  --fps <fps>           Target FPS (default: 60)\n"
@@ -125,6 +128,27 @@ int main(int argc, char** argv) {
         return 2;
       }
       cfg.encoderBackend = *backend;
+    } else if (arg == "--control-policy") {
+      const auto policy = vcam::parseControlPolicy(nextVal(arg));
+      if (!policy) {
+        std::cerr << "Invalid --control-policy value. Use queue|lock|first-only\n";
+        return 2;
+      }
+      cfg.controlPolicy = *policy;
+    } else if (arg == "--quality-policy") {
+      const auto policy = vcam::parseQualityPolicy(nextVal(arg));
+      if (!policy) {
+        std::cerr << "Invalid --quality-policy value. Use operator|first\n";
+        return 2;
+      }
+      cfg.qualityPolicy = *policy;
+    } else if (arg == "--max-clients") {
+      const std::string_view value = nextVal(arg);
+      const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), cfg.maxClients);
+      if (error != std::errc{} || end != value.data() + value.size()) {
+        std::cerr << "Invalid --max-clients value. Use a nonnegative 32-bit integer\n";
+        return 2;
+      }
     } else if (arg == "--width") {
       cfg.width = static_cast<uint32_t>(std::stoul(nextVal(arg)));
     } else if (arg == "--height") {

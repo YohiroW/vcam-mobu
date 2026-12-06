@@ -712,9 +712,24 @@ void ORDeviceVCam::updateInformation() {
   }
 }
 
+void ORDeviceVCam::updateGatewayStatus(const ipc::GatewayStatus& status) {
+  if (status.connectedClients == 0) {
+    Status = "Gateway connected";
+    return;
+  }
+  const auto text = std::format("Gateway connected ({} OP, {} Viewer{}, {})",
+      status.hasOperator ? 1 : 0, status.viewerCount, status.viewerCount == 1 ? "" : "s", status.controlPolicy);
+  Status = text.c_str();
+}
+
 void ORDeviceVCam::handle(const nlohmann::json& j) {
   const auto type = j.at("type").get<std::string>();
-  if (type == ipc::SetResolution::type) {
+  if (type == ipc::GatewayStatus::type) {
+    if (connected_) {
+      updateGatewayStatus(j.get<ipc::GatewayStatus>());
+    }
+    return;
+  } else if (type == ipc::SetResolution::type) {
     const auto value = j.get<ipc::SetResolution>();
     Width = captureDimension(static_cast<int>(std::min(value.width, 3840u)));
     Height = captureDimension(static_cast<int>(std::min(value.height, 3840u)));

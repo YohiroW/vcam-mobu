@@ -48,12 +48,16 @@ struct GatewayConfig {
   uint32_t wsIdleTimeoutMs{30000};
   uint32_t unsubscribedTimeoutMs{15000};
   uint32_t dcSendFailureThreshold{3};
+  ControlPolicy controlPolicy{ControlPolicy::Queue};
+  QualityPolicy qualityPolicy{QualityPolicy::FollowOperator};
+  uint32_t maxClients{8};
 };
 
 /// Standalone Unreal VCam / PixelStreaming v1 Gateway server.
 class GatewayServer {
 public:
-  GatewayServer();
+  using HudRendererFactory = std::function<std::unique_ptr<IHudRenderer>()>;
+  explicit GatewayServer(HudRendererFactory createHudRenderer = createCefHudRenderer);
   ~GatewayServer();
 
   GatewayServer(const GatewayServer&) = delete;
@@ -64,6 +68,7 @@ public:
 
   bool isRunning() const noexcept { return running_.load(std::memory_order_acquire); }
   uint16_t boundWsPort() const noexcept;
+  uint16_t boundIpcCtrlPort() const { return controlServer_.port(); }
 
 private:
   struct PeerSession;
@@ -87,6 +92,9 @@ private:
   void resetInputLocked();
   void releaseHudInput(uint64_t playerId);
   void sendHudPrompt(const nlohmann::json& command);
+  std::shared_ptr<PeerSession> findPeer(uint64_t playerId);
+  void applyQualityNotifications(const std::vector<QualityControlNotification>& notifications);
+  void broadcastSessionSummary(bool force = false);
 
   void sendWsBinaryJson(const std::shared_ptr<PeerSession>& session, const nlohmann::json& j);
   bool sendDcBinary(const std::shared_ptr<PeerSession>& session,
@@ -115,7 +123,10 @@ private:
   std::unordered_map<uint64_t, std::shared_ptr<PeerSession>> sessions_;
   std::vector<std::shared_ptr<PeerSession>> retiredPeers_;
 
+  // Serialize ownership changes with their outbound messages and privileged input.
+  std::mutex arbitrationMutex_;
   SessionState sessionState_;
+  std::optional<SessionSummary> lastSessionSummary_;
   UdpPoseSender poseSender_;
   TcpJsonServer controlServer_;
   std::atomic<uint64_t> poseSeq_{0};
@@ -127,6 +138,7 @@ private:
   HudBridge hudBridge_;
   std::filesystem::path hudPrefsPath_;
   std::unique_ptr<IHudRenderer> hudRenderer_;
+  HudRendererFactory createHudRenderer_;
   D3D11HudCompositor compositor_;
   uint32_t hudWidth_{}, hudHeight_{};
   std::optional<uint64_t> touchOwner_;

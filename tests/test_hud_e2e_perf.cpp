@@ -221,6 +221,8 @@ void runHudE2ePerf(const char* hudDir) {
   auto& state = snapshot["state"];
   // Exercise the widest bottom action label in every layout.
   state["modifiers"]["holdLocked"] = true;
+  state["connection"].update({{"clientCount", 3}, {"viewerCount", 2}, {"queuedCount", 1},
+                              {"hasControl", true}, {"controlPolicy", "lock"}});
   state["modifiers"]["hold"] = true;
   state["transport"]["takeName"] = "A long production take";
   state["transport"]["isRecording"] = true;

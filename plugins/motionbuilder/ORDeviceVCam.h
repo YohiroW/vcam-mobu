@@ -55,6 +55,7 @@ private:
   void applyCameraUpdates();
   void clearPoseStream(); // called with sampleMutex_ held
   void updateInformation();
+  void updateGatewayStatus(const vcam::ipc::GatewayStatus& status);
   void handle(const nlohmann::json& message);
   void transport(const vcam::ipc::Transport& command);
   void handleTakeAction(const vcam::ipc::TakeAction& command);

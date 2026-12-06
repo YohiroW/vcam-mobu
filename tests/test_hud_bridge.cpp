@@ -13,6 +13,19 @@ void require(bool ok, const char* message) {
   }
 }
 
+void checkSessionSummary() {
+  HudBridge bridge;
+  const auto initial = bridge.snapshot().at("state").at("connection");
+  require(initial.at("clientCount") == 0 && initial.at("viewerCount") == 0 &&
+          initial.at("queuedCount") == 0 && initial.at("controlPolicy") == "queue", "Initial session");
+  vcam::SessionSummary summary{3, 2, 1, 8, 8, vcam::ControlPolicy::Lock, vcam::QualityPolicy::FollowOperator};
+  bridge.setSessionSummary(summary);
+  require(bridge.takePatch().at("patch") == Json{{"connection", {{"clientCount", 3}, {"viewerCount", 2},
+      {"queuedCount", 1}, {"controlPolicy", "lock"}, {"hasControl", true}}}}, "Session transition patch");
+  bridge.setSessionSummary(summary);
+  require(bridge.takePatch().is_null(), "Unchanged session");
+}
+
 void checkUiScale() {
   HudBridge bridge;
   require(bridge.uiScale() == 1.0, "Default UI scale");
@@ -103,6 +116,7 @@ int main() try {
   const auto initial = bridge.snapshot();
   require(initial["state"].size() == 10 && initial["version"] == 1, "Complete initial snapshot");
   checkViewports();
+  checkSessionSummary();
   checkUiScale();
   checkHudPrefs();
   for (

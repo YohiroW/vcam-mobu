@@ -30,6 +30,13 @@ set_target_properties(vcam_reconnect_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 add_test(NAME vcam_reconnect_tests COMMAND vcam_reconnect_tests)
 set_tests_properties(vcam_reconnect_tests PROPERTIES TIMEOUT 40)
 
+add_executable(vcam_multi_device_tests test_multi_device_policy.cpp)
+target_compile_options(vcam_multi_device_tests PRIVATE /W4 /utf-8)
+target_link_libraries(vcam_multi_device_tests PRIVATE vcam_gateway_server LibDataChannel::LibDataChannelStatic)
+set_target_properties(vcam_multi_device_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gateway")
+add_test(NAME vcam_multi_device_tests COMMAND vcam_multi_device_tests)
+set_tests_properties(vcam_multi_device_tests PROPERTIES TIMEOUT 60)
+
 add_executable(vcam_gl_dxgi_tests test_gl_dxgi_e2e.cpp)
 target_link_libraries(vcam_gl_dxgi_tests PRIVATE gl_frame_bridge)
 add_test(NAME vcam_gl_dxgi_tests COMMAND vcam_gl_dxgi_tests)
