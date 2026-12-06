@@ -1,71 +1,166 @@
 #include "ORDeviceVCamLayout.h"
+
 #include <format>
 
 FBDeviceLayoutImplementation(ORDeviceVCamLayout);
 FBRegisterDeviceLayout(ORDeviceVCamLayout, "ORDeviceVCam", FB_DEFAULT_SDK_ICON);
 
-void ORDeviceVCamLayout::row(const char* id, FBVisualComponent& control, int y, int left) {
-  AddRegion(id, id, left, kFBAttachLeft, "", 1, y, kFBAttachTop, "", 1,
-            -8, kFBAttachRight, "", 1, 22, kFBAttachNone, "", 1);
-  SetControl(id, control);
+namespace {
+struct Edge {
+  FBAttachType anchor;
+  int offset;
+};
+constexpr Edge left(int offset) { return {kFBAttachLeft, offset}; }
+constexpr Edge middle(int offset) { return {kFBAttachCenter, offset}; }
+constexpr Edge right(int offset) { return {kFBAttachRight, offset}; }
+
+void place(FBLayout& layout, const char* name, FBVisualComponent& control,
+           int y, Edge start, Edge end, int height = 22) {
+  layout.AddRegion(name, name, start.offset, start.anchor, "", 1, y, kFBAttachTop, "", 1,
+                   end.offset, end.anchor, "", 1, height, kFBAttachNone, "", 1);
+  layout.SetControl(name, control);
+}
+
+void label(FBLayout& layout, FBLabel& control, const char* title, int y, int width) {
+  control.Caption = title;
+  place(layout, title, control, y, left(6), left(width));
+}
+
+void button(FBButton& control, const char* caption, FBButtonStyle style) {
+  control.Style = style;
+  control.Caption = caption;
+}
+
+void number(FBEditNumber& control, double precision, double min, double max,
+            double smallStep, double largeStep) {
+  control.Precision = precision;
+  control.Min = min;
+  control.Max = max;
+  control.SmallStep = smallStep;
+  control.LargeStep = largeStep;
+}
+
+void setCaption(FBLabel& label, const std::string& text) {
+  const char* current = label.Caption;
+  if (!current || text != current) {
+    label.Caption = text.c_str();
+  }
+}
 }
 
 bool ORDeviceVCamLayout::FBCreate() {
   device_ = static_cast<ORDeviceVCam*>(static_cast<FBDevice*>(Device));
-  row("Status", status_, 4);
-  row("Video", video_, 27);
-  cameraLabel_.Caption = "Target camera";
-  modeLabel_.Caption = "Capture mode";
-  row("CameraLabel", cameraLabel_, 56);
-  row("Camera", cameras_, 56, 120);
-  row("ModeLabel", modeLabel_, 80);
-  row("Mode", modes_, 80, 120);
-  cameras_.Style = kFBDropDownList;
-  modes_.Style = kFBDropDownList;
-  modes_.Items.Add("Auto");
-  modes_.Items.Add("OffscreenCamera");
-  modes_.Items.Add("MainViewport");
-  auto edit = [&](const char* name, FBEditProperty& editor, FBProperty& prop, int y) {
-    row(name, editor, y);
-    editor.Property = &prop;
-    editor.CaptionSize = 112;
-  };
-  edit("Width", width_, device_->Width, 106);
-  edit("Height", height_, device_->Height, 130);
-  edit("Rate", fps_, device_->MaxFps, 154);
-  edit("Transport", shm_, device_->ForceShm, 178);
-  edit("Hold", hold_, device_->Hold, 206);
-  edit("KillRoll", killRoll_, device_->KillRoll, 230);
-  edit("Scale", scale_, device_->AxisScale, 254);
-  row("Zero", zero_, 280);
-  zero_.Caption = "Zero Out";
-  cameras_.OnChange.Add(this, (FBCallback)&ORDeviceVCamLayout::chooseCamera);
-  modes_.OnChange.Add(this, (FBCallback)&ORDeviceVCamLayout::chooseMode);
-  zero_.OnClick.Add(this, (FBCallback)&ORDeviceVCamLayout::zeroOut);
-  OnIdle.Add(this, (FBCallback)&ORDeviceVCamLayout::refresh);
+  place(*this, "Telemetry", telemetry_, 3, left(4), right(-4), 62);
+  SetBorder("Telemetry", kFBEmbossBorder, false, true, 1, 0, 90, 0);
+  place(telemetry_, "Status", status_, 1, left(6), right(-6), 18);
+  place(telemetry_, "Stream", video_, 20, left(6), right(-6), 18);
+  place(telemetry_, "Pose", pose_, 39, left(6), right(-6), 18);
+
+  place(*this, "Camera & Capture", cameraGroup_, 68, left(4), middle(-2), 210);
+  place(*this, "Modifiers & Filtering", modifierGroup_, 68, middle(2), right(-4), 210);
+  SetBorder("Camera & Capture", kFBEmbossBorder, true, true, 1, 0, 90, 0);
+  SetBorder("Modifiers & Filtering", kFBEmbossBorder, true, true, 1, 0, 90, 0);
+  buildCameraGroup();
+  buildModifierGroup();
   refresh(nullptr, nullptr);
+  setCallbacks(true);
   return true;
 }
-void ORDeviceVCamLayout::FBDestroy() {
-  OnIdle.Remove(this, (FBCallback)&ORDeviceVCamLayout::refresh);
-  cameras_.OnChange.Remove(this, (FBCallback)&ORDeviceVCamLayout::chooseCamera);
-  modes_.OnChange.Remove(this, (FBCallback)&ORDeviceVCamLayout::chooseMode);
-  zero_.OnClick.Remove(this, (FBCallback)&ORDeviceVCamLayout::zeroOut);
+
+void ORDeviceVCamLayout::buildCameraGroup() {
+  auto& group = cameraGroup_;
+  constexpr int field = 83;
+  label(group, cameraLabel_, "Target Camera", 14, field);
+  cameras_.Style = kFBDropDownList;
+  place(group, "Camera", cameras_, 14, left(field), right(-6));
+
+  button(create_, "Create VCam Camera", kFBPushButton);
+  button(detach_, "Detach Interest", kFBPushButton);
+  place(group, "Create", create_, 40, left(6), middle(14));
+  place(group, "Detach", detach_, 40, middle(18), right(-6));
+  button(autoDetach_, "Auto Detach Interest", kFBCheckbox);
+  place(group, "AutoDetach", autoDetach_, 66, left(6), right(-6));
+
+  label(group, modeLabel_, "Capture Mode", 92, field);
+  modes_.Style = kFBDropDownList;
+  modes_.Items.Add("Auto (Offscreen -> Viewport)");
+  modes_.Items.Add("OffscreenCamera");
+  modes_.Items.Add("MainViewport");
+  place(group, "Mode", modes_, 92, left(field), right(-6));
+
+  label(group, sizeLabel_, "Capture Size", 118, field);
+  number(width_, 4.0, 320, 3840, 2, 16);
+  number(height_, 4.0, 320, 3840, 2, 16);
+  width_.Hint = "Width in pixels";
+  height_.Hint = "Height in pixels";
+  constexpr int sizeMiddle = (field - 6) / 2;
+  place(group, "Width", width_, 118, left(field), middle(sizeMiddle - 8));
+  times_.Caption = "x";
+  times_.Justify = kFBTextJustifyCenter;
+  place(group, "Times", times_, 118, middle(sizeMiddle - 8), middle(sizeMiddle + 8));
+  place(group, "Height", height_, 118, middle(sizeMiddle + 8), right(-6));
+
+  label(group, fpsLabel_, "Max FPS", 144, field);
+  number(fps_, 3.0, 1, 240, 1, 5);
+  place(group, "FPS", fps_, 144, left(field), right(-6));
+  button(forceShm_, "Force PBO/SHM (CPU Readback)", kFBCheckbox);
+  place(group, "ForceShm", forceShm_, 170, left(6), right(-6));
 }
-void ORDeviceVCamLayout::refresh(HISender, HKEvent) {
-  const auto now = std::chrono::steady_clock::now();
-  if (now < nextRefresh_) {
-    return;
+
+void ORDeviceVCamLayout::buildModifierGroup() {
+  auto& group = modifierGroup_;
+  constexpr int field = 93;
+  button(hold_, "Hold (Clutch)", kFBCheckbox);
+  button(killRoll_, "Kill Roll", kFBCheckbox);
+  place(group, "Hold", hold_, 14, left(6), middle(-2));
+  place(group, "KillRoll", killRoll_, 14, middle(2), right(-6));
+
+  label(group, scaleLabel_, "Axis Scale", 40, field);
+  place(group, "Scale", scale_, 40, left(field), right(-6));
+  label(group, posLabel_, "Pos Cutoff (Hz)", 66, field);
+  number(posCutoff_, 4.2, 0, 60, 0.1, 1.0);
+  posCutoff_.Hint = "0 disables position smoothing";
+  place(group, "PositionCutoff", posCutoff_, 66, left(field), right(-6));
+  label(group, rotLabel_, "Rot Cutoff (Hz)", 92, field);
+  number(rotCutoff_, 4.2, 0, 60, 0.1, 1.0);
+  rotCutoff_.Hint = "0 disables rotation smoothing";
+  place(group, "RotationCutoff", rotCutoff_, 92, left(field), right(-6));
+
+  button(zero_, "Zero Out", kFBPushButton);
+  button(reset_, "Reset Modifiers", kFBPushButton);
+  place(group, "Zero", zero_, 118, left(6), middle(-2));
+  place(group, "Reset", reset_, 118, middle(2), right(-6));
+}
+
+void ORDeviceVCamLayout::setCallbacks(bool add) {
+  auto bind = [&](FBPropertyEvent& event, FBCallback callback) {
+    if (add) {
+      event.Add(this, callback);
+    } else {
+      event.Remove(this, callback);
+    }
+  };
+  for (auto* event : {&cameras_.OnChange, &modes_.OnChange, &width_.OnChange, &height_.OnChange,
+                      &fps_.OnChange, &scale_.OnChange, &posCutoff_.OnChange, &rotCutoff_.OnChange,
+                      &create_.OnClick, &detach_.OnClick, &autoDetach_.OnClick, &forceShm_.OnClick,
+                      &hold_.OnClick, &killRoll_.OnClick, &zero_.OnClick, &reset_.OnClick}) {
+    bind(*event, (FBCallback)&ORDeviceVCamLayout::onControl);
   }
-  nextRefresh_ = now + std::chrono::milliseconds(400);
-  refreshing_ = true;
+  bind(OnIdle, (FBCallback)&ORDeviceVCamLayout::refresh);
+}
+
+void ORDeviceVCamLayout::FBDestroy() {
+  setCallbacks(false);
+}
+
+void ORDeviceVCamLayout::refreshCameras() {
   auto* selected = device_->camera();
   auto& cameras = FBSystem::TheOne().Scene->Cameras;
   std::vector<std::string> names{"Select camera"};
   int index = 0;
   for (int i = 0; i < cameras.GetCount(); ++i) {
     auto* camera = cameras[i];
-    if (camera->SystemCamera) {
+    if (camera->SystemCamera && camera != selected) {
       continue;
     }
     if (camera == selected) {
@@ -79,36 +174,138 @@ void ORDeviceVCamLayout::refresh(HISender, HKEvent) {
     for (const auto& name : names_) {
       cameras_.Items.Add(name.c_str());
     }
+    lastCameraIndex_ = -1;
   }
-  cameras_.ItemIndex = index;
-  modes_.ItemIndex = static_cast<int>(device_->CaptureMode);
-  status_.Caption = static_cast<const char*>(device_->Status);
-  const auto s = device_->captureStats();
-  video_.Caption = std::format("{}   {}   {} x {}   {:.1f} fps   {} frames",
-                               s.mode, s.transport, s.width, s.height, s.fps, s.frames).c_str();
+  if (index != lastCameraIndex_) {
+    cameras_.ItemIndex = index;
+    lastCameraIndex_ = index;
+  }
+}
+
+void ORDeviceVCamLayout::refresh(HISender, HKEvent) {
+  const auto now = std::chrono::steady_clock::now();
+  if (refreshing_ || now < nextRefresh_) {
+    return;
+  }
+  nextRefresh_ = now + std::chrono::milliseconds(200);
+  refreshing_ = true;
+  refreshCameras();
+
+  auto sync = [&](auto& field, auto value, auto& last) {
+    if (firstRefresh_ || value != last) {
+      field = value;
+      last = value;
+    }
+  };
+  sync(modes_.ItemIndex, int(device_->CaptureMode), lastMode_);
+  sync(width_.Value, int(device_->Width), lastWidth_);
+  sync(height_.Value, int(device_->Height), lastHeight_);
+  sync(fps_.Value, int(device_->MaxFps), lastMaxFps_);
+  sync(posCutoff_.Value, double(device_->PositionCutoff), lastPosCutoff_);
+  sync(rotCutoff_.Value, double(device_->RotationCutoff), lastRotCutoff_);
+  sync(scale_.Value, FBVector3d(device_->AxisScale), lastAxisScale_);
+  sync(hold_.State, bool(device_->Hold), lastHold_);
+  sync(killRoll_.State, bool(device_->KillRoll), lastKillRoll_);
+  sync(forceShm_.State, bool(device_->ForceShm), lastForceShm_);
+  sync(autoDetach_.State, bool(device_->AutoDetachInterest), lastAutoDetach_);
+
+  auto* camera = device_->camera();
+  const bool hasInterest = device_->hasCameraInterest();
+  detach_.Enabled = hasInterest;
+  std::string cameraState = "None";
+  if (camera) {
+    cameraState = std::format("{} ({})", static_cast<const char*>(camera->LongName),
+                              hasInterest ? "Interest attached, rotation locked" : "Free");
+  }
+  setCaption(status_, std::format("Status: {} | Camera: {}", static_cast<const char*>(device_->Status), cameraState));
+  const auto stream = device_->captureStats();
+  if (stream.width && stream.height) {
+    setCaption(video_, std::format("Stream: {} | {} | {} x {} | {:.1f} fps | {} frames",
+               stream.mode, stream.transport, stream.width, stream.height, stream.fps, stream.frames));
+  } else {
+    setCaption(video_, std::format("Stream: {}", stream.mode));
+  }
+  const auto pose = device_->poseStats();
+  if (pose.valid) {
+    const auto& t = pose.translationCm;
+    const auto& r = pose.rotationDeg;
+    setCaption(pose_, std::format("Pose: T({:.1f}, {:.1f}, {:.1f}) cm | R({:.1f}, {:.1f}, {:.1f}) deg | {:.1f} Hz",
+                                 t[0], t[1], t[2], r[0], r[1], r[2], pose.poseHz));
+  } else {
+    setCaption(pose_, "Pose: Waiting for ARKit...");
+  }
+  firstRefresh_ = false;
   refreshing_ = false;
 }
-void ORDeviceVCamLayout::chooseCamera(HISender, HKEvent) {
+
+void ORDeviceVCamLayout::chooseCamera() {
   const int index = cameras_.ItemIndex;
-  if (refreshing_ || index < 0 || static_cast<size_t>(index) >= names_.size()) {
-    return;
-  }
-  auto& scene = FBSystem::TheOne().Scene->Cameras;
   if (index == 0) {
     device_->TargetCamera.Clear();
+    lastCameraIndex_ = 0;
     return;
   }
-  for (int i = 0; i < scene.GetCount(); ++i) {
-    if (!scene[i]->SystemCamera && names_[index] == static_cast<const char*>(scene[i]->LongName)) {
+  if (index > 0 && static_cast<size_t>(index) < names_.size()) {
+    if (auto* target = FBCast<FBCamera>(FBFindModelByLabelName(names_[index].c_str()))) {
       device_->TargetCamera.Clear();
-      device_->TargetCamera.Add(scene[i]);
-      return;
+      device_->TargetCamera.Add(target);
+      lastCameraIndex_ = index;
     }
   }
 }
-void ORDeviceVCamLayout::chooseMode(HISender, HKEvent) {
-  if (!refreshing_) {
-    device_->CaptureMode = static_cast<int>(modes_.ItemIndex);
+
+void ORDeviceVCamLayout::onControl(HISender sender, HKEvent) {
+  if (refreshing_) {
+    return;
   }
+  auto* control = FBGetFBComponent((HIObject)sender);
+  if (!control) {
+    return;
+  }
+  const auto source = control->GetHIObject();
+  refreshing_ = true;
+  auto commitInteger = [](FBEditNumber& edit, FBPropertyInt& property, int& cache, int value) {
+    property = value;
+    cache = property;
+    if (static_cast<double>(edit.Value) != cache) {
+      edit.Value = cache;
+    }
+  };
+  if (source == width_.GetHIObject()) {
+    commitInteger(width_, device_->Width, lastWidth_, ORDeviceVCam::captureDimension(int(width_.Value)));
+  } else if (source == height_.GetHIObject()) {
+    commitInteger(height_, device_->Height, lastHeight_, ORDeviceVCam::captureDimension(int(height_.Value)));
+  } else if (source == fps_.GetHIObject()) {
+    commitInteger(fps_, device_->MaxFps, lastMaxFps_, int(fps_.Value));
+  } else if (source == scale_.GetHIObject()) {
+    lastAxisScale_ = scale_.Value;
+    device_->AxisScale = lastAxisScale_;
+  } else if (source == posCutoff_.GetHIObject()) {
+    device_->PositionCutoff = lastPosCutoff_ = posCutoff_.Value;
+  } else if (source == rotCutoff_.GetHIObject()) {
+    device_->RotationCutoff = lastRotCutoff_ = rotCutoff_.Value;
+  } else if (source == hold_.GetHIObject()) {
+    device_->Hold = lastHold_ = hold_.State != 0;
+  } else if (source == killRoll_.GetHIObject()) {
+    device_->KillRoll = lastKillRoll_ = killRoll_.State != 0;
+  } else if (source == autoDetach_.GetHIObject()) {
+    device_->AutoDetachInterest = lastAutoDetach_ = autoDetach_.State != 0;
+  } else if (source == forceShm_.GetHIObject()) {
+    device_->ForceShm = lastForceShm_ = forceShm_.State != 0;
+  } else if (source == modes_.GetHIObject()) {
+    device_->CaptureMode = lastMode_ = modes_.ItemIndex;
+  } else if (source == cameras_.GetHIObject()) {
+    chooseCamera();
+  } else if (source == create_.GetHIObject()) {
+    device_->createVCamCamera();
+  } else if (source == detach_.GetHIObject()) {
+    device_->detachCameraInterest();
+  } else if (source == zero_.GetHIObject()) {
+    device_->zeroOut();
+  } else if (source == reset_.GetHIObject()) {
+    device_->resetModifiers();
+  }
+  refreshing_ = false;
+  nextRefresh_ = {};
+  refresh(nullptr, nullptr);
 }
-void ORDeviceVCamLayout::zeroOut(HISender, HKEvent) { device_->zeroOut(); }

@@ -1,6 +1,7 @@
 #include "ORDeviceVCam.h"
 
 #include <algorithm>
+#include <format>
 
 using namespace vcam;
 
@@ -9,7 +10,17 @@ FBRegisterDevice("ORDeviceVCam", ORDeviceVCam, "Unreal VCam", "Unreal VCam camer
 
 namespace {
 constexpr double mmPerInch = 25.4;
-int dimension(int value) { return std::clamp(value, 320, 3840) & ~1; }
+constexpr char networkInfo[] = "UDP 19850 | TCP 19851 | DXGI/PBO";
+void setVCamRotationOrder(FBCamera& camera) {
+  camera.RotationOrder = kFBEulerXZY;
+  // SetMatrix and LRMToDof use XYZ while the model's rotation settings are inactive.
+  camera.RotationActive = true;
+}
+void clearInterest(FBCamera& camera) {
+  camera.Interest = nullptr;
+  camera.Roll = 0.0;
+  setVCamRotationOrder(camera);
+}
 void setCameraResolution(FBCamera& camera, int width, int height) {
   camera.FrameSizeMode = kFBFrameSizeFixedResolution;
   camera.ResolutionMode = kFBResolutionCustom;
@@ -18,12 +29,20 @@ void setCameraResolution(FBCamera& camera, int width, int height) {
 }
 }
 
+int ORDeviceVCam::captureDimension(int value) {
+  return std::clamp(value, 320, 3840) & ~1;
+}
+
 bool ORDeviceVCam::FBCreate() {
+  HardwareVersionInfo = "Unreal VCam Bridge v1.0";
+  Information = networkInfo;
+  Status = "Offline";
   FBPropertyPublish(this, TargetCamera, "Target Camera", nullptr, nullptr);
   TargetCamera.SetSingleConnect(true);
   TargetCamera.SetFilter(FBCamera::GetInternalClassId());
   FBPropertyPublish(this, CaptureMode, "Capture Mode", nullptr, nullptr);
   FBPropertyPublish(this, ForceShm, "Force PBO/SHM", nullptr, nullptr);
+  FBPropertyPublish(this, AutoDetachInterest, "Auto Detach Interest", nullptr, nullptr);
   FBPropertyPublish(this, Width, "Capture Width", nullptr, nullptr);
   FBPropertyPublish(this, Height, "Capture Height", nullptr, nullptr);
   FBPropertyPublish(this, MaxFps, "Maximum FPS", nullptr, nullptr);
@@ -40,6 +59,7 @@ bool ORDeviceVCam::FBCreate() {
   Height = 720;
   MaxFps = 60;
   AxisScale = FBVector3d(1, 1, 1);
+  AutoDetachInterest = true;
   CaptureMode = 0;
 
   translation_ = AnimationNodeOutCreate(0, "Translation", ANIMATIONNODE_TYPE_LOCAL_TRANSLATION);
@@ -73,6 +93,7 @@ bool ORDeviceVCam::start() {
   if (!poses_.open() || !capture_.start()) {
     poses_.close();
     Status = "Pose port or frame mapping already in use";
+    updateInformation();
     return false;
   }
   auto enqueue = [this](Event event) {
@@ -88,6 +109,7 @@ bool ORDeviceVCam::start() {
   resetStream_ = true;
   active_ = true;
   Status = "Waiting for gateway";
+  updateInformation();
   return true;
 }
 
@@ -95,6 +117,10 @@ void ORDeviceVCam::stop() {
   active_ = false;
   client_.stop();
   poses_.close();
+  {
+    std::lock_guard lock(sampleMutex_);
+    clearPoseStream();
+  }
   {
     std::lock_guard lock(captureMutex_);
     capture_.stop();
@@ -108,6 +134,7 @@ void ORDeviceVCam::stop() {
   connected_ = false;
   announced_ = 0;
   Status = "Offline";
+  Information = networkInfo;
 }
 
 bool ORDeviceVCam::DeviceOperation(kDeviceOperations operation) {
@@ -135,15 +162,97 @@ FBCamera* ORDeviceVCam::camera() {
   return nullptr;
 }
 
+bool ORDeviceVCam::hasCameraInterest() {
+  auto* target = camera();
+  return target && target->Interest != nullptr;
+}
+
+bool ORDeviceVCam::detachCameraInterest() {
+  auto* target = camera();
+  if (!target) {
+    return false;
+  }
+  clearInterest(*target);
+  stateDirty_ = true;
+  return true;
+}
+
+FBCamera* ORDeviceVCam::createVCamCamera() {
+  std::string name = "UnrealVCam";
+  for (int suffix = 2; FBFindModelByLabelName(name.c_str()); ++suffix) {
+    name = std::format("UnrealVCam{}", suffix);
+  }
+  auto* target = new FBCamera(name.c_str());
+  target->Show = true;
+  target->Visibility = true;
+  clearInterest(*target);
+  setCameraResolution(*target, captureDimension(Width), captureDimension(Height));
+  TargetCamera.Clear();
+  TargetCamera.Add(target);
+  stateDirty_ = true;
+  return target;
+}
+
+void ORDeviceVCam::resetModifiers() {
+  AxisScale = FBVector3d(1, 1, 1);
+  PositionCutoff = 0.0;
+  RotationCutoff = 0.0;
+  Hold = false;
+  KillRoll = false;
+  stateDirty_ = true;
+}
+
+void ORDeviceVCam::updateCameraBinding() {
+  auto* target = camera();
+  const bool changed = target != configuredCamera_;
+  if (target && AutoDetachInterest) {
+    if (target->Interest != nullptr) {
+      detachCameraInterest();
+    } else if (changed) {
+      setVCamRotationOrder(*target);
+    }
+  }
+  const int width = captureDimension(Width);
+  const int height = captureDimension(Height);
+  if (changed || width != configuredWidth_ || height != configuredHeight_) {
+    if (target) {
+      setCameraResolution(*target, width, height);
+    }
+    stateDirty_ = true;
+  }
+  configuredCamera_ = target;
+  configuredWidth_ = width;
+  configuredHeight_ = height;
+}
+
 VCamCaptureSettings ORDeviceVCam::settings() {
   return {static_cast<VCamMode>(static_cast<int>(CaptureMode)),
           ForceShm ? GlTransport::SharedMemory : GlTransport::Auto,
-          dimension(Width), dimension(Height), std::clamp(static_cast<int>(MaxFps), 1, 240)};
+          captureDimension(Width), captureDimension(Height), std::clamp(static_cast<int>(MaxFps), 1, 240)};
 }
 
 VCamCaptureStats ORDeviceVCam::captureStats() {
   std::lock_guard lock(statsMutex_);
   return stats_;
+}
+
+VCamPoseStats ORDeviceVCam::poseStats() {
+  std::lock_guard lock(sampleMutex_);
+  auto stats = poseStats_;
+  if (Clock::now() - lastPacketTime_ >= std::chrono::seconds(1)) {
+    stats.valid = false;
+    stats.poseHz = 0;
+  }
+  return stats;
+}
+
+void ORDeviceVCam::clearPoseStream() {
+  // Preserve keys sampled before a stop or disconnect until the UI can write them.
+  sample_ = {};
+  poseStats_ = {};
+  lastPacketTime_ = rateStart_ = {};
+  rateStartPackets_ = lastRecorded_ = 0;
+  pendingCamera_ = nullptr;
 }
 
 void ORDeviceVCam::onRender(HISender, HKEvent event) {
@@ -173,27 +282,16 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   }
   if (resetStream_.exchange(false)) {
     modifiers_ = {};
-    configuredCamera_ = nullptr;
     lastPoseTime_ = 0;
     hasSequence_ = zeroLevel_ = false;
     std::lock_guard lock(sampleMutex_);
-    sample_ = {};
-    lastRecorded_ = 0;
+    clearPoseStream();
   }
   if (zeroRequested_.exchange(false)) {
     modifiers_.triggerZeroOut();
   }
-  auto* target = camera();
-  const int width = dimension(Width), height = dimension(Height);
-  if (target != configuredCamera_ || width != configuredWidth_ || height != configuredHeight_) {
-    if (target) {
-      setCameraResolution(*target, width, height);
-    }
-    configuredCamera_ = target;
-    configuredWidth_ = width;
-    configuredHeight_ = height;
-  }
   std::optional<ModifiedCameraPose> latest;
+  uint64_t received = 0;
   // Drain a burst in order so release and zero-out edges survive dropped display frames.
   for (int n = 0; n < 256; ++n) {
     auto packet = poses_.tryReceive();
@@ -205,11 +303,10 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     }
     hasSequence_ = true;
     lastSequence_ = packet->seq;
+    ++received;
     if (!(packet->flags & kHasControl)) {
       latest.reset();
       zeroLevel_ = false;
-      std::lock_guard lock(sampleMutex_);
-      sample_.valid = false;
       continue;
     }
     const auto scale = static_cast<FBVector3d>(AxisScale);
@@ -236,8 +333,33 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     lastPoseTime_ = packet->timestampSec;
     AckOneSampleReceived();
   }
-  if (!latest || !Live) {
+  if (!received) {
     return;
+  }
+  const auto now = Clock::now();
+  {
+    std::lock_guard lock(sampleMutex_);
+    if (!active_ || resetStream_) {
+      return;
+    }
+    poseStats_.packets += received;
+    if (lastPacketTime_ == Clock::time_point{} || now - lastPacketTime_ >= std::chrono::seconds(1)) {
+      rateStart_ = now;
+      rateStartPackets_ = poseStats_.packets;
+      poseStats_.poseHz = 0;
+    }
+    lastPacketTime_ = now;
+    const double seconds = std::chrono::duration<double>(now - rateStart_).count();
+    if (seconds >= 0.5) {
+      poseStats_.poseHz = (poseStats_.packets - rateStartPackets_) / seconds;
+      rateStart_ = now;
+      rateStartPackets_ = poseStats_.packets;
+    }
+    if (!latest) {
+      sample_.valid = poseStats_.valid = false;
+      pendingCamera_ = nullptr;
+      return;
+    }
   }
   // FBMatrix's contiguous columns match OpenGL. An unconstrained camera model's
   // local +X looks forward: [right, up, -forward, pos] -> [forward, up, right, pos].
@@ -249,24 +371,89 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     node(2, i) = optical[i];
     node(3, i) = optical[12 + i];
   }
-  FBVector3d t, r;
+  auto* target = camera();
+  FBMatrix local = node;
+  FBVector3d r;
   if (target) {
-    target->SetMatrix(node, kModelTransformation, true);
-    target->GetVector(t, kModelTranslation, false);
-    target->GetVector(r, kModelRotation, false);
-    if (RecordMode && player_.IsRecording) {
-      const FBTime time = system_.LocalTime;
-      target->Translation.SetAnimated(true);
-      target->Rotation.SetAnimated(true);
-      target->Translation.GetAnimationNode()->KeyAdd(time, t);
-      target->Rotation.GetAnimationNode()->KeyAdd(time, r);
+    FBMatrix localRotation = node;
+    if (FBModel* parent = target->Parent) {
+      FBMatrix parentWorld;
+      parent->GetMatrix(parentWorld);
+      FBGetLocalMatrix(local, parentWorld, node);
+      // SetMatrix inherits parent scale for translation, but uses only parent rotation for angles.
+      FBMatrix parentRotation;
+      parent->GetMatrix(parentRotation, kModelRotation, true);
+      FBGetLocalMatrix(localRotation, parentRotation, node);
     }
+    target->LRMToDof(r, localRotation);
   } else {
-    FBMatrixToRotation(r, node);
-    t = FBVector3d(node(3, 0), node(3, 1), node(3, 2));
+    FBMatrixToRotation(r, node, kFBXZY);
+    // The free SDK function returns angles in rotation order, while the UI labels use X/Y/Z.
+    std::swap(r[1], r[2]);
+  }
+  const Sample pose{{local(3, 0), local(3, 1), local(3, 2)}, {r[0], r[1], r[2]}, lastSequence_, true};
+  const bool live = Live;
+  FBTake* take = nullptr;
+  FBTime time;
+  if (live && target && RecordMode && player_.IsRecording) {
+    take = system_.CurrentTake;
+    time = system_.LocalTime;
   }
   std::lock_guard lock(sampleMutex_);
-  sample_ = {{t[0], t[1], t[2]}, {r[0], r[1], r[2]}, lastSequence_, true};
+  if (!active_ || resetStream_) {
+    return;
+  }
+  poseStats_.translationCm = pose.translation;
+  poseStats_.rotationDeg = pose.rotation;
+  poseStats_.valid = true;
+  if (!live) {
+    sample_.valid = false;
+    pendingCamera_ = nullptr;
+    return;
+  }
+  sample_ = pose;
+  if (!target) {
+    // Unbound animation connectors retain their default XYZ Euler convention.
+    FBMatrixToRotation(r, node);
+    sample_.rotation = {r[0], r[1], r[2]};
+  }
+  pendingMatrix_ = node;
+  pendingCamera_ = target;
+  if (take) {
+    pendingKeys_.push_back({target, take, time, pose});
+  }
+}
+
+void ORDeviceVCam::applyCameraUpdates() {
+  FBCamera* sampledCamera;
+  FBMatrix world;
+  std::deque<CameraKey> keys;
+  {
+    std::lock_guard lock(sampleMutex_);
+    if (!pendingCamera_ && pendingKeys_.empty()) {
+      return;
+    }
+    sampledCamera = pendingCamera_;
+    pendingCamera_ = nullptr;
+    world = pendingMatrix_;
+    keys.swap(pendingKeys_);
+  }
+  auto* target = camera();
+  if (!target) {
+    return;
+  }
+  if (target == sampledCamera && Live) {
+    target->SetMatrix(world, kModelTransformation, true);
+  }
+  FBTake* take = system_.CurrentTake;
+  for (auto& key : keys) {
+    if (key.camera == target && key.take == take) {
+      target->Translation.SetAnimated(true);
+      target->Rotation.SetAnimated(true);
+      target->Translation.GetAnimationNode()->KeyAdd(key.time, key.sample.translation.data());
+      target->Rotation.GetAnimationNode()->KeyAdd(key.time, key.sample.rotation.data());
+    }
+  }
 }
 
 bool ORDeviceVCam::AnimationNodeNotify(FBAnimationNode* node, FBEvaluateInfo* info) {
@@ -310,7 +497,10 @@ void ORDeviceVCam::DeviceIONotify(kDeviceIOs action, FBDeviceNotifyInfo& info) {
 }
 
 void ORDeviceVCam::onIdle(HISender, HKEvent) {
+  updateCameraBinding();
+  applyCameraUpdates();
   if (!active_) {
+    updateInformation();
     return;
   }
   std::deque<Event> events;
@@ -333,6 +523,7 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
       }
     }
   }
+  updateInformation();
   if (!connected_) {
     return;
   }
@@ -351,12 +542,34 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
   }
 }
 
+void ORDeviceVCam::updateInformation() {
+  std::string info = networkInfo;
+  if (active_) {
+    const auto stats = captureStats();
+    if (stats.width && stats.height) {
+      info = std::format("UDP 19850 | TCP 19851 | {} | {} | {} x {}",
+                         stats.mode, stats.transport, stats.width, stats.height);
+    } else {
+      const auto requested = settings();
+      constexpr std::array modes{"Auto", "OffscreenCamera", "MainViewport"};
+      info = std::format("{} | {} | {} x {} | {}", ForceShm ? "PBO/SHM" : "DXGI/PBO",
+                         modes[static_cast<int>(requested.mode)], requested.width, requested.height, stats.mode);
+    }
+  }
+  if (hasCameraInterest()) {
+    info = "Camera Interest attached (rotation locked) | " + info;
+  }
+  if (info != static_cast<const char*>(Information)) {
+    Information = info.c_str();
+  }
+}
+
 void ORDeviceVCam::handle(const nlohmann::json& j) {
   const auto type = j.at("type").get<std::string>();
   if (type == ipc::SetResolution::type) {
     const auto value = j.get<ipc::SetResolution>();
-    Width = dimension(static_cast<int>(std::min(value.width, 3840u)));
-    Height = dimension(static_cast<int>(std::min(value.height, 3840u)));
+    Width = captureDimension(static_cast<int>(std::min(value.width, 3840u)));
+    Height = captureDimension(static_cast<int>(std::min(value.height, 3840u)));
   } else if (type == ipc::SetCameraParams::type) {
     const auto p = j.get<ipc::SetCameraParams>();
     if (auto* target = camera()) {

@@ -4,9 +4,19 @@
 #include "vcam/camera_modifiers.hpp"
 #include "vcam/ipc_protocol.hpp"
 #include <fbsdk/fbsdk.h>
+#include <array>
+#include <chrono>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <variant>
+
+struct VCamPoseStats {
+  bool valid{};
+  std::array<double, 3> translationCm{}, rotationDeg{};
+  double poseHz{};
+  uint64_t packets{};
+};
 
 class ORDeviceVCam : public FBDevice {
   FBDeviceDeclare(ORDeviceVCam, FBDevice);
@@ -19,11 +29,18 @@ public:
 
   FBPropertyListObject TargetCamera;
   FBPropertyInt CaptureMode, Width, Height, MaxFps;
-  FBPropertyBool ForceShm, Hold, KillRoll;
+  FBPropertyBool ForceShm, Hold, KillRoll, AutoDetachInterest;
   FBPropertyVector3d AxisScale;
   FBPropertyDouble PositionCutoff, RotationCutoff;
   FBCamera* camera();
+  // Camera configuration and modifier commands are called on the UI thread.
+  bool hasCameraInterest();
+  bool detachCameraInterest();
+  FBCamera* createVCamCamera();
+  void resetModifiers();
+  static int captureDimension(int value);
   VCamCaptureStats captureStats();
+  VCamPoseStats poseStats();
   void zeroOut() { zeroRequested_ = true; }
 
 private:
@@ -32,6 +49,10 @@ private:
   void onIdle(HISender, HKEvent);
   void onSync(HISender, HKEvent);
   void onRender(HISender, HKEvent);
+  void updateCameraBinding();
+  void applyCameraUpdates();
+  void clearPoseStream(); // called with sampleMutex_ held
+  void updateInformation();
   void handle(const nlohmann::json& message);
   void transport(const vcam::ipc::Transport& command);
   void reportState();
@@ -47,6 +68,20 @@ private:
   };
   std::mutex sampleMutex_;
   Sample sample_;
+  VCamPoseStats poseStats_;
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point lastPacketTime_{}, rateStart_{};
+  uint64_t rateStartPackets_{};
+  // Only the latest transform is displayed. Keep every recorded sample at its sync time.
+  FBMatrix pendingMatrix_;
+  FBCamera* pendingCamera_{};
+  struct CameraKey {
+    FBCamera* camera;
+    FBTake* take;
+    FBTime time;
+    Sample sample;
+  };
+  std::deque<CameraKey> pendingKeys_;
   uint64_t lastRecorded_{};
   vcam::UdpPoseReceiver poses_;
   vcam::CameraModifierChain modifiers_;
