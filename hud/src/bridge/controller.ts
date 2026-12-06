@@ -1,6 +1,6 @@
 import { encodeHudMessage, installEndpoint, mergePatch } from './protocol'
 import type { HostToHudMessage, HudToHostMessage, HudStatePatch, ViewportMetrics } from './protocol'
-import { initialState } from './state'
+import { clampHudUiScale, initialState } from './state'
 import { MockHost, type Prompt } from '../mock/MockHost'
 
 export class HudController {
@@ -69,7 +69,14 @@ export class HudController {
     }
     this.post(raw)
   }
-  // HUD-only preferences have no standalone v1 command.
+  setUiScale = (scale: number) => {
+    const uiScale = clampHudUiScale(scale)
+    if (!this.mock) {
+      this.local({ viewfinder: { uiScale } })
+    }
+    this.send({ type: 'setUiScale', scale: uiScale })
+  }
+
   local(patch: HudStatePatch) {
     if (this.mock) {
       this.mock.patch(patch)

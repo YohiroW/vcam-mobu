@@ -1,4 +1,5 @@
 #include "vcam/hud_bridge.hpp"
+#include "vcam/hud_prefs.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -115,7 +116,8 @@ HudBridge::HudBridge() {
             {"bookmarks", Json::array()},
             {"activeBookmarkId", nullptr},
             {"viewfinder",
-             {{"matteAspect", "off"},
+             {{"uiScale", 1.0},
+              {"matteAspect", "off"},
               {"matteOpacity", 0.75},
               {"guide", "off"},
               {"reticle", "brackets"},
@@ -136,6 +138,9 @@ bool HudBridge::validCommand(const Json& cmd) {
   }
   if (type == "setHudVisibility") {
     return fields(cmd, {"hidden"}) && cmd["hidden"].is_boolean();
+  }
+  if (type == "setUiScale") {
+    return fields(cmd, {"scale"}) && number(cmd["scale"], 0.75, 1.5);
   }
   if (type == "requestStringPrompt") {
     return fields(cmd, {"requestId", "title", "defaultValue"}) && integer(cmd["requestId"], -32768, 32767) &&
@@ -263,6 +268,10 @@ HudBridge::Json HudBridge::takePatch() {
 
 std::optional<HudBridge::Json> HudBridge::applyCommand(const Json& cmd) {
   const auto& type = cmd.at("type");
+  if (type == "setUiScale") {
+    setUiScale(cmd["scale"]);
+    return std::nullopt;
+  }
   const bool connected = state_["connection"]["dccConnected"];
   if (type == "setCameraParams") {
     auto camera = state_["camera"];
@@ -322,6 +331,14 @@ std::optional<HudBridge::Json> HudBridge::applyCommand(const Json& cmd) {
     bookmarkAction(cmd);
   }
   return {};
+}
+
+void HudBridge::setUiScale(double scale) {
+  patch({{"viewfinder", {{"uiScale", clampHudUiScale(scale)}}}});
+}
+
+double HudBridge::uiScale() const {
+  return state_.at("viewfinder").at("uiScale");
 }
 
 void HudBridge::takeAction(const Json& cmd) {

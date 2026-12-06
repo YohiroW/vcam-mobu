@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -42,6 +43,7 @@ void printUsage(const char* argv0) {
             << "  --no-hud              Stream video without the HUD\n"
             << "  --hud-dir <path>      Directory containing the built HUD index.html\n"
             << "  --hud-url <url>       Override the offscreen HUD entry URL\n"
+            << "  --hud-scale <scale>   Initial HUD UI scale, 0.75..1.50 (default: saved scale or 1.00)\n"
             << "  --width <px>          Initial width (default: 1280)\n"
             << "  --height <px>         Initial height (default: 720)\n"
             << "  --fps <fps>           Target FPS (default: 60)\n"
@@ -106,6 +108,16 @@ int main(int argc, char** argv) {
       cfg.hudDir = nextVal(arg);
     } else if (arg == "--hud-url") {
       cfg.hudUrl = nextVal(arg);
+    } else if (arg == "--hud-scale") {
+      const std::string_view value = nextVal(arg);
+      double scale{};
+      const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), scale);
+      if (error != std::errc{} || end != value.data() + value.size() ||
+          !std::isfinite(scale) || scale < 0.75 || scale > 1.50) {
+        std::cerr << "Invalid --hud-scale value (expected 0.75..1.50)\n";
+        return 2;
+      }
+      cfg.hudScaleOverride = scale;
     } else if (arg == "--encoder") {
       const auto backend = vcam::parseEncoderBackend(nextVal(arg));
       if (!backend.has_value()) {

@@ -107,6 +107,7 @@ export function App({ c }: { c: HudController }) {
   const scale = Math.min(size.width / width, size.height / height)
   const inset = metrics?.safeArea
   const s = c.state
+  const uiScale = s.viewfinder.uiScale
   const toggle = (value: EarTab) => setTab((current) => (current === value ? null : value))
   const close = () => setTab(null)
   const panelSide =
@@ -133,7 +134,13 @@ export function App({ c }: { c: HudController }) {
           v={s.viewfinder}
           recording={s.transport.isRecording}
         />
-        <div class={'safe ' + (timeline ? 'sequencing' : '')} data-panel={panelSide}>
+        <div
+          class={'safe ' + (timeline ? 'sequencing' : '')}
+          style={{ '--ui-scale': String(uiScale) }}
+          data-panel={panelSide}
+          data-sticks-beside={height / uiScale <= 680 ? 'true' : undefined}
+          data-bar-tight={width / uiScale < 1024 ? 'true' : undefined}
+        >
           {c.mock && <span class="mock-gear" aria-hidden="true"><Icon name="settings" /></span>}
           {hidden ? (
             <button class="reveal glass" aria-label={L.show} onClick={() => visibility(false)}>

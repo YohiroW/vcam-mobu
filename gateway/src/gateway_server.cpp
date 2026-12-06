@@ -1,4 +1,5 @@
 #include "vcam/gateway_server.hpp"
+#include "vcam/hud_prefs.hpp"
 
 #include <rtc/rtc.hpp>
 
@@ -123,6 +124,10 @@ void GatewayServer::startHud() {
 
   std::lock_guard lock(hudMutex_);
   hudBridge_ = HudBridge{};
+  hudPrefsPath_ = config_.hudPrefsPath.empty()
+      ? defaultHudPrefsPath()
+      : fs::path(std::u8string(config_.hudPrefsPath.begin(), config_.hudPrefsPath.end()));
+  hudBridge_.setUiScale(config_.hudScaleOverride ? *config_.hudScaleOverride : loadHudPrefs(hudPrefsPath_).uiScale);
   hudWidth_ = config_.width;
   hudHeight_ = config_.height;
   lastHudPose_ = {};
@@ -248,6 +253,9 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
     if (!controlServer_.sendJson(*ipc) && type == "setModifiers" && cmd.value("zeroOut",false)) {
       hudBridge_.queueZeroPulse();
     }
+  }
+  if (type == "setUiScale" && !saveHudPrefs(hudPrefsPath_, {hudBridge_.uiScale()})) {
+    logLine("[HUD] Warning: Could not save the UI scale preference.");
   }
   if (wasFlying && !hudBridge_.hasActiveJoystick()) {
     sendJoystickPoseLocked();

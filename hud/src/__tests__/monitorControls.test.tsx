@@ -61,10 +61,101 @@ it('starts with both sticks visible and toggles them with one bottom-bar tap', (
   checkVisibility(true)
 })
 
+it.each([
+  { side: 'left', label: 'FOCAL', field: 'focalLengthMm', initial: '35 mm',
+    fine: 37.2, fineText: '37.2 mm', preset: 50, presetText: '50 mm', next: 85, nextText: '85 mm' },
+  { side: 'right', label: 'FOCUS', field: 'focusDistanceCm', initial: '2.50 m',
+    fine: 274, fineText: '2.74 m', preset: 500, presetText: '5.00 m', next: 1000, nextText: '10.00 m' },
+])('keeps the pressed ring active until release on the $side $label dial', (example) => {
+  mountHud()
+  const dial = root.querySelector(`.dial-${example.side}`)!
+  const svg = dial.querySelector('svg')!
+  const bounds = new DOMRect(200, 30, 62, 120)
+  vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(bounds)
+
+  function mouse(type: 'mousedown' | 'mousemove' | 'mouseup', x: number, y: number) {
+    const surface = type === 'mousedown' ? svg : window
+    const localX = example.side === 'left' ? x : 124 - x
+    act(() => {
+      surface.dispatchEvent(new MouseEvent(type, {
+        clientX: bounds.left + localX / 2,
+        clientY: bounds.top + y / 2,
+        bubbles: true,
+      }))
+    })
+  }
+  function expectBadge(mode: string, value: string) {
+    const badge = dial.querySelector('.dial-badge')
+    expect(badge?.querySelector('span')?.textContent).toBe(mode)
+    expect(badge?.querySelector('strong')?.textContent).toBe(value)
+    expect(svg.getAttribute('aria-valuetext')).toBe(value)
+  }
+  function expectChange(value: number) {
+    expect(window.__VCAM_NATIVE__!.postMessage).toHaveBeenLastCalledWith(
+      JSON.stringify({ type: 'setCameraParams', [example.field]: value }),
+    )
+  }
+  function release() {
+    mouse('mouseup', 62, 120)
+    expect(dial.hasAttribute('data-active-ring')).toBe(false)
+    expect(dial.querySelector('.dial-badge')).toBeNull()
+  }
+
+  mouse('mousedown', 46, 120)
+  expect(dial.getAttribute('data-active-ring')).toBe('inner')
+  expectBadge('FINE', example.initial)
+  mouse('mousemove', 98, 104)
+  expectChange(example.fine)
+  expectBadge('FINE', example.fineText)
+  release()
+
+  mouse('mousedown', 98, 120)
+  expect(dial.getAttribute('data-active-ring')).toBe('outer')
+  expectChange(example.preset)
+  expectBadge('PRESET', example.presetText)
+  mouse('mousemove', 55, 165)
+  expectChange(example.next)
+  expectBadge('PRESET', example.nextText)
+  release()
+})
+
+it('changes native HUD scale immediately from the viewfinder stepper and presets', () => {
+  mountHud()
+  const safe = root.querySelector<HTMLElement>('.safe')!
+  const viewfinder = [...root.querySelectorAll<HTMLButtonElement>('.rail-key')].find(
+    (button) => button.textContent === 'VIEWFINDER',
+  )!
+  act(() => viewfinder.click())
+  const group = root.querySelector('.panel-scroll [aria-label="UI scale"]')!
+  const down = group.querySelector<HTMLButtonElement>('[aria-label="Decrease UI scale"]')!
+  const up = group.querySelector<HTMLButtonElement>('[aria-label="Increase UI scale"]')!
+  const presets = [...group.querySelectorAll<HTMLButtonElement>('.presets button')]
+  expect(presets.map((button) => button.textContent)).toEqual(['0.85×', '1.0×', '1.2×', '1.35×', '1.5×'])
+  expect(group.querySelector('output')?.textContent).toBe('1.00×')
+  const change = (button: HTMLButtonElement, scale: number) => {
+    act(() => button.click())
+    expect(safe.style.getPropertyValue('--ui-scale')).toBe(String(scale))
+    expect(group.querySelector('output')?.textContent).toBe(scale.toFixed(2) + '×')
+    expect(window.__VCAM_NATIVE__!.postMessage).toHaveBeenLastCalledWith(JSON.stringify({ type: 'setUiScale', scale }))
+  }
+  change(up, 1.05)
+  change(down, 1)
+  change(presets[0], 0.85)
+  change(down, 0.8)
+  change(down, 0.75)
+  expect(down.disabled).toBe(true)
+  change(presets[4], 1.5)
+  expect(up.disabled).toBe(true)
+  expect(presets[4].classList.contains('selected')).toBe(true)
+})
+
 it('previews all device presets with a ghost gear and no synthetic safe insets', () => {
   mountHud(true)
   act(() => root.querySelector<HTMLButtonElement>('.mock-trigger')!.click())
   const select = root.querySelector<HTMLSelectElement>('.mock-sheet select')!
+  act(() => root.querySelector<HTMLButtonElement>('.mock-sheet [aria-label="Increase UI scale"]')!.click())
+  expect(controller.state.viewfinder.uiScale).toBe(1.05)
+  act(() => controller.mock!.reset())
   expect([...select.options].map((option) => option.textContent)).toEqual([
     'Full window', 'Tablet 4:3 · 1024 × 768', 'Tablet Wide · 1194 × 834',
     'Monitor 16:9 · 1280 × 720', 'Phone Wide · 869 × 425',

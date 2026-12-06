@@ -29,6 +29,8 @@ public:
   Json snapshot() const;
   Json takePatch();
   std::optional<Json> applyCommand(const Json& command);
+  void setUiScale(double scale);
+  double uiScale() const;
   void receiveMobuState(const ipc::MobuState& state, bool hasCameraPose = true);
   void setConnected(bool connected);
   void applyPose(IpcPosePacket& packet, const MobuCameraPose& pose);

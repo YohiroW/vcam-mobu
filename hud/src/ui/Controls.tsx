@@ -76,6 +76,39 @@ export function Slider({
     </label>
   )
 }
+export function UiScaleControl({ value, onChange }: { value: number; onChange: (scale: number) => void }) {
+  const readout = value.toFixed(2) + '×'
+  return (
+    <div class="ui-scale-control" role="group" aria-label={L.uiScale}>
+      <div class="data-line">
+        {L.uiScale}
+        <b>{readout}</b>
+      </div>
+      <div class="scale-stepper">
+        <button aria-label={L.decreaseScale} disabled={value <= 0.75} onClick={() => onChange(value - 0.05)}>
+          −
+        </button>
+        <output>{readout}</output>
+        <button aria-label={L.increaseScale} disabled={value >= 1.5} onClick={() => onChange(value + 0.05)}>
+          +
+        </button>
+      </div>
+      <div class="presets">
+        {[0.85, 1, 1.2, 1.35, 1.5].map((scale) => (
+          <button
+            key={scale}
+            class={value === scale ? 'selected' : ''}
+            aria-pressed={value === scale}
+            onClick={() => onChange(scale)}
+          >
+            {scale === 1 ? '1.0' : scale}×
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function Toggle({
   label,
   checked,

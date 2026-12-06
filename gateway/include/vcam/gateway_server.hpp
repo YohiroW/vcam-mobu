@@ -13,8 +13,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -40,6 +42,8 @@ struct GatewayConfig {
   std::string frameShm{kDefaultFrameShm};
   bool enableHud{true};
   std::string hudDir, hudUrl;
+  std::optional<double> hudScaleOverride;
+  std::string hudPrefsPath;
 };
 
 /// Standalone Unreal VCam / PixelStreaming v1 Gateway server.
@@ -113,6 +117,7 @@ private:
   MfH264Encoder encoder_;
   std::mutex hudMutex_;
   HudBridge hudBridge_;
+  std::filesystem::path hudPrefsPath_;
   std::unique_ptr<IHudRenderer> hudRenderer_;
   D3D11HudCompositor compositor_;
   uint32_t hudWidth_{}, hudHeight_{};

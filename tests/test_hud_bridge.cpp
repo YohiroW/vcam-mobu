@@ -1,4 +1,6 @@
 #include "vcam/hud_bridge.hpp"
+#include "vcam/hud_prefs.hpp"
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -9,6 +11,50 @@ void require(bool ok, const char* message) {
   if (!ok) {
     throw std::runtime_error(message);
   }
+}
+
+void checkUiScale() {
+  HudBridge bridge;
+  require(bridge.uiScale() == 1.0, "Default UI scale");
+  for (double scale : {0.75, 1.127, 1.5}) {
+    require(HudBridge::validCommand({{"type", "setUiScale"}, {"scale", scale}}), "Valid UI scale");
+  }
+  for (double scale : {0.74, 1.51, std::numeric_limits<double>::quiet_NaN()}) {
+    require(!HudBridge::validCommand({{"type", "setUiScale"}, {"scale", scale}}), "Reject invalid UI scale");
+  }
+  require(!HudBridge::validCommand({{"type", "setUiScale"}, {"scale", 1}, {"extra", true}}) &&
+          !HudBridge::validCommand({{"type", "setUiScale"}}), "Strict scale command fields");
+  bridge.setUiScale(0);
+  require(bridge.uiScale() == 0.75, "Lower scale bound");
+  bridge.setUiScale(2);
+  require(bridge.uiScale() == 1.5, "Upper scale bound");
+  require(!bridge.applyCommand({{"type", "setUiScale"}, {"scale", 1.127}}), "Scale stays in gateway");
+  require(bridge.takePatch().at("patch") == Json{{"viewfinder", {{"uiScale", 1.13}}}}, "Rounded scale patch");
+  bridge.receiveMobuState({});
+  require(bridge.snapshot().at("state").at("viewfinder").at("uiScale") == 1.13, "DCC preserves HUD scale");
+}
+
+void checkHudPrefs() {
+  namespace fs = std::filesystem;
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto directory = fs::temp_directory_path() / ("vcam-hud-prefs-" + std::to_string(nonce));
+  require(fs::create_directory(directory), "Create isolated preference directory");
+  const auto path = directory / "nested" / "hud_prefs.json";
+  require(vcam::loadHudPrefs(path).uiScale == 1, "Missing preferences");
+  require(vcam::saveHudPrefs(path, {0.85}), "Save initial preferences");
+  require(vcam::loadHudPrefs(path).uiScale == 0.85, "Load preferences");
+  require(vcam::saveHudPrefs(path, {1.346}), "Replace preferences");
+  require(vcam::loadHudPrefs(path).uiScale == 1.35, "Load replacement with two decimal precision");
+  require(!vcam::saveHudPrefs(path / "unwritable", {1}), "Report save failure");
+  for (const char* invalid : {"{", "null", "{}", R"({"version":2,"uiScale":1.35})",
+                              R"({"version":1,"uiScale":"1.2"})", R"({"version":1,"uiScale":0.74})",
+                              R"({"version":1,"uiScale":1.51})"}) {
+    std::ofstream(path) << invalid;
+    require(vcam::loadHudPrefs(path).uiScale == 1, "Invalid preferences use defaults");
+  }
+  fs::remove(path);
+  fs::remove(path.parent_path());
+  fs::remove(directory);
 }
 
 void checkViewports() {
@@ -57,6 +103,8 @@ int main() try {
   const auto initial = bridge.snapshot();
   require(initial["state"].size() == 10 && initial["version"] == 1, "Complete initial snapshot");
   checkViewports();
+  checkUiScale();
+  checkHudPrefs();
   for (
       const char* bad :
       {R"({"type":"hudReady","version":2})", R"({"type":"requestState","stale":true})",

@@ -61,6 +61,7 @@ All names are case-sensitive. Numeric fields use finite JSON numbers. Frame indi
 | | `matteOpacity` | Black matte alpha 0–1. Quick choices are 0, 0.5, 0.75 and 1. |
 | | `guide` | `off`, `thirds`, `safe`, `golden` or `crosshair`. Safe rectangles are 90% and 80% of the active image in each dimension. |
 | | `reticle`, `tallyBorder` | `off`, `cross`, `dot` or `brackets` at frame centre and a boolean enabling recording tally corners. |
+| | `uiScale` | Control size multiplier in [0.75, 1.50], default 1.00. The logical viewport, viewfinder geometry and device scale are independent of this value. |
 
 ## HUD → host
 
@@ -68,6 +69,7 @@ All names are case-sensitive. Numeric fields use finite JSON numbers. Frame indi
 | --- | --- |
 | `hudReady` | `version: 1`. The inbound endpoints are ready for the first snapshot and metrics. |
 | `requestState` | No additional fields. Return a complete snapshot. |
+| `setUiScale` | Required finite `scale` in [0.75, 1.50]. The gateway rounds to two decimals, patches `viewfinder.uiScale` and persists it locally. The HUD stepper moves by 0.05. Presets are 0.85, 1.0, 1.2, 1.35 and 1.5. |
 | `setCameraParams` | Any subset of positive `focalLengthMm`, `filmWidthMm`, `filmHeightMm`, `focusDistanceCm`, `aperture` in the units above. Filmback presets send both dimensions together. |
 | `setModifiers` | Any subset of `axisScale`, `posCutoff`, `rotCutoff`, `killRoll`, `hold` as above, plus optional boolean `zeroOut`. Each `zeroOut: true` triggers one recenter operation. Consume the pulse once. |
 | `joystickInput` | Required `move: [strafeX, craneY, dollyZ]`, `look: [panYaw, tiltPitch]`, `flightMode`, `moveSpeed`, `lookSpeed`. Every vector component is normalized to [−1, 1]. Use the same mode and multiplier ranges as the joystick state. Positive axes mean right, up, forward, pan right and tilt up, respectively, before inversion. |
@@ -81,10 +83,11 @@ All names are case-sensitive. Numeric fields use finite JSON numbers. Frame indi
 
 - Each stick and dial owns one native `touch.identifier`. The two sticks compose independent axes. The left stick supplies strafe and dolly, the right supplies crane and pan. The standard mapping sends zero tilt. An inversion preference for future tilt input is carried in state.
 - A radial deadzone of 0.08 precedes circular clamping and remapping of the remaining travel to 0–1. Active sticks emit at animation-frame cadence. Release or cancellation synchronously sends neutral values for the released stick while preserving the other stick's contribution. Blur, page hide, document hiding and unmount flush active sticks. The on-screen knob springs back independently of the command.
-- Both dial rings support identified touch and desktop mouse drag. The outer ring snaps to labelled discrete stops. The inner wheel accumulates vertical travel from its starting value, quantizes to the bound control's step and clamps to its editable range.
+- Both dial rings support identified touch and desktop mouse drag. The ring where the gesture starts owns it through release. The outer ring snaps to labelled discrete stops. The inner wheel accumulates vertical travel from its starting value, quantizes to the bound control's step and clamps to its editable range. The active ring lights cyan and an inward-facing badge shows `FINE` or `PRESET` alongside the formatted value.
 - HOLD sends `hold: true` immediately on press. A release before 260 ms toggles the latched state. A longer press releases the clutch on lift. An interrupted gesture restores its previous latch. `holdLocked` describes UI intent; the native modifier is the single effective `hold` boolean.
 - Scale stabilization uses `Hz = 10 × 0.03^((p−1)/99)` for `1 ≤ p ≤ 100`. Its inverse is `p = 1 + 99 × log(Hz/10)/log(0.03)`. Zero maps to zero in both directions. Positive inputs outside the curve clamp to the nearest endpoint. A 1% setting is 10 Hz, and 100% is 0.3 Hz. Send the full-precision cutoff; round only the displayed value.
-- Viewfinder, joystick presentation, inversion, dial binding and clutch latch can be edited locally. Speed and flight mode travel on each stick command. A later host patch for a state field supersedes its local value. Binding, open panels and visible/hidden chrome are session UI state.
+- Viewfinder guides, joystick presentation, inversion, dial binding and clutch latch can be edited locally. Speed and flight mode travel on each stick command. A later host patch for a state field supersedes its local value. Binding, open panels and visible/hidden chrome are session UI state.
+- The browser preview restores UI scale from the `vcam.hud.uiScale` localStorage key. Resetting the mock clears the key. The native gateway restores UI scale from its preference file or the `--hud-scale` startup override.
 
 ### Stage 3B adapter mapping
 

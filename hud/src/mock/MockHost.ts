@@ -1,6 +1,6 @@
-import { decodeJson, isHudMessage, mergePatch } from '../bridge/protocol'
+import { decodeJson, isHudMessage, isUiScale, mergePatch } from '../bridge/protocol'
 import type { HudState, HudStatePatch, HostToHudMessage, HudToHostMessage, Vec3 } from '../bridge/protocol'
-import { initialState } from '../bridge/state'
+import { clampHudUiScale, initialState } from '../bridge/state'
 import { filmbacks, L } from '../ui/labels'
 
 export type Prompt = Extract<HudToHostMessage, { type: 'requestStringPrompt' }>
@@ -8,6 +8,7 @@ type StickInput = Extract<HudToHostMessage, { type: 'joystickInput' }>
 type BookmarkPosition = Pick<HudState, 'camera' | 'pose'>
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
 const radians = Math.PI / 180
+const scaleStorageKey = 'vcam.hud.uiScale'
 
 function studioState(): HudState {
   const s = initialState()
@@ -68,7 +69,16 @@ export class MockHost {
   constructor(
     private emit: (msg: HostToHudMessage) => void,
     private showPrompt: (p: Prompt | undefined) => void = () => {},
-  ) {}
+  ) {
+    try {
+      const scale = Number(globalThis.localStorage?.getItem(scaleStorageKey))
+      if (isUiScale(scale)) {
+        this.state.viewfinder.uiScale = clampHudUiScale(scale)
+      }
+    } catch {
+      // Browser storage can be disabled in standalone preview.
+    }
+  }
 
   patch(patch: HudStatePatch) {
     this.state = mergePatch(this.state, patch)
@@ -82,6 +92,11 @@ export class MockHost {
       this.finishPrompt(true, '')
     }
     this.state = studioState()
+    try {
+      globalThis.localStorage?.removeItem(scaleStorageKey)
+    } catch {
+      // Reset still applies to this session.
+    }
     this.bookmarks.clear()
     this.sequence = this.elapsed = this.subframe = 0
     this.sway = true
@@ -123,6 +138,16 @@ export class MockHost {
       case 'requestState':
         this.snapshot()
         break
+      case 'setUiScale': {
+        const uiScale = clampHudUiScale(msg.scale)
+        try {
+          globalThis.localStorage?.setItem(scaleStorageKey, String(uiScale))
+        } catch {
+          // The live control also works when browser storage is unavailable.
+        }
+        this.patch({ viewfinder: { uiScale } })
+        break
+      }
       case 'setCameraParams': {
         const { type, ...params } = msg
         const camera = { ...this.state.camera, ...params }

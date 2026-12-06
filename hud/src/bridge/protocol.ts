@@ -51,6 +51,7 @@ const count = numeric(0, Number.MAX_SAFE_INTEGER, true)
 const requestId = numeric(-32768, 32767, true)
 const normalized = numeric(-1, 1)
 const speed = numeric(0.1, 5)
+export const isUiScale = numeric(0.75, 1.5)
 const flightMode = choices('planar', 'localFlight')
 export type Vec3 = [number, number, number]
 export type Vec2 = [number, number]
@@ -111,6 +112,7 @@ const transport = {
   takeName: string,
 }
 const viewfinder = {
+  uiScale: isUiScale,
   matteAspect: choices('off', '16:9', '1.85:1', '2.39:1', '4:3', '9:16'),
   matteOpacity: numeric(0, 1),
   guide: choices('off', 'thirds', 'safe', 'golden', 'crosshair'),
@@ -226,6 +228,7 @@ const hud = [
   object({ type: choices('bookmarkAction'), action: choices('step'), delta: choices(-1, 1) }),
   object({ type: choices('requestStringPrompt'), requestId, title: string, defaultValue: string }),
   object({ type: choices('setHudVisibility'), hidden: bool }),
+  object({ type: choices('setUiScale'), scale: isUiScale }),
 ] as const
 export type HostToHudMessage = Valid<(typeof host)[number]>
 export type HudToHostMessage = Valid<(typeof hud)[number]>

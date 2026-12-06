@@ -48,6 +48,22 @@ describe('v1 bridge', () => {
     expect(merged.camera).toBe(original.camera)
     expect(full.bookmarks).toHaveLength(1)
   })
+  it('validates UI scale in commands, complete snapshots and sparse patches', () => {
+    expect(snapshot.state.viewfinder.uiScale).toBe(1)
+    for (const [scale, valid] of [
+      [0.75, true], [1.12, true], [1.5, true], [0.74, false], [1.51, false],
+      [NaN, false], [Infinity, false], ['1', false],
+    ] as const) {
+      const viewfinder = { ...snapshot.state.viewfinder, uiScale: scale }
+      expect(isHudMessage({ type: 'setUiScale', scale })).toBe(valid)
+      expect(isHostMessage({ ...snapshot, state: { ...snapshot.state, viewfinder } })).toBe(valid)
+      expect(isHostMessage({ type: 'statePatch', version: 1, patch: { viewfinder: { uiScale: scale } } })).toBe(valid)
+    }
+    expect(isHudMessage({ type: 'setUiScale', scale: 1, extra: true })).toBe(false)
+    expect(isHudMessage({ type: 'setUiScale' })).toBe(false)
+    expect(mergePatch(snapshot.state, { viewfinder: { uiScale: 1.2 } }).viewfinder)
+      .toEqual({ ...snapshot.state.viewfinder, uiScale: 1.2 })
+  })
   it.each([
     { ...snapshot, state: {} },
     { ...snapshot, version: 2 },
@@ -89,6 +105,7 @@ describe('v1 bridge', () => {
       { type: 'hudReady', version: 1 },
       { type: 'requestState' },
       { type: 'setHudVisibility', hidden: true },
+      { type: 'setUiScale', scale: 0.85 },
       { type: 'setCameraParams', aperture: 2, focusDistanceCm: 85 },
       { type: 'setModifiers', rotCutoff: 0.3, zeroOut: true },
       {

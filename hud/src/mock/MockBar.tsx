@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { HudController } from '../bridge/controller'
-import { Icon, Select, Toggle } from '../ui/Controls'
+import { Icon, Select, Toggle, UiScaleControl } from '../ui/Controls'
 import { L } from '../ui/labels'
 import type { Backdrop } from './StudioViewport'
 export const devicePresets = {
@@ -71,6 +71,7 @@ export function MockBar({
             options={viewportOptions}
             onChange={setDevice}
           />
+          <UiScaleControl value={c.state.viewfinder.uiScale} onChange={c.setUiScale} />
           <Select
             label={L.backdrop}
             value={backdrop}

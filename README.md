@@ -47,6 +47,8 @@ pnpm --dir hud test
 
 The gateway and the CEF tests load `hud/dist/` directly. Rebuild the bundle after editing the HUD.
 
+Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. Tap **−** or **+** for 0.05× steps, or tap a preset. The initial scale is 1.00×. The gateway saves each adjustment to `%LOCALAPPDATA%\UnrealVCam\hud_prefs.json`. Browser previews also offer the control under **MOCK** and remember it in browser storage. **MOCK → Reset** restores 1.00×.
+
 ## Running the Gateway
 
 ```powershell
@@ -63,6 +65,7 @@ The gateway and the CEF tests load `hud/dist/` directly. Rebuild the bundle afte
 | `--encoder <mode>` | `auto` | `auto`, `nvenc`, `amf`, `qsv`, `sw` |
 | `--source <source>` | `auto` | `auto` switches between live frames and pattern, `mobu` waits for live frames, `pattern` always generates a pattern |
 | `--no-hud` | HUD enabled | Streams video without the overlay. |
+| `--hud-scale <scale>` | Saved preference or `1.00` | Sets the starting HUD scale for this run, from `0.75` to `1.50`. Subsequent adjustments in the HUD update the saved preference. |
 | `--hud-dir <path>` | Auto-detect | Directory containing the built HUD's `index.html` and assets. The gateway checks beside the executable and in the project layout. |
 | `--hud-url <url>` | `vcam://hud/index.html` | Overrides the CEF entry URL, for example with a local Vite dev server. |
 | `--ipc-pose-port <port>` | `19850` | Loopback UDP pose destination |

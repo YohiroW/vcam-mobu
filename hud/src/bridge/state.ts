@@ -1,6 +1,13 @@
 import type { HudState } from './protocol'
 import { L } from '../ui/labels'
 
+export function clampHudUiScale(scale: number) {
+  if (!Number.isFinite(scale)) {
+    return 1
+  }
+  return Math.round(Math.max(0.75, Math.min(1.5, scale)) * 100) / 100
+}
+
 export function initialState(): HudState {
   return {
     connection: {
@@ -55,6 +62,7 @@ export function initialState(): HudState {
     bookmarks: [],
     activeBookmarkId: null,
     viewfinder: {
+      uiScale: 1,
       matteAspect: 'off',
       matteOpacity: 0.75,
       guide: 'off',

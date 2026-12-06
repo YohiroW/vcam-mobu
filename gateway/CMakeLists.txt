@@ -7,6 +7,7 @@ add_library(vcam_core STATIC
   src/mf_h264_encoder.cpp
   src/d3d11_hud_compositor.cpp
   src/hud_bridge.cpp
+  src/hud_prefs.cpp
 )
 
 target_include_directories(vcam_core

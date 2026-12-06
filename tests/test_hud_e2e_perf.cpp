@@ -219,6 +219,9 @@ void runHudE2ePerf(const char* hudDir) {
           "Offline HUD or layout probe did not start");
   auto snapshot = vcam::HudBridge{}.snapshot();
   auto& state = snapshot["state"];
+  // Exercise the widest bottom action label in every layout.
+  state["modifiers"]["holdLocked"] = true;
+  state["modifiers"]["hold"] = true;
   state["transport"]["takeName"] = "A long production take";
   state["transport"]["isRecording"] = true;
   state["takes"] = Json::array({{{"name", "Take 001"}, {"startFrame", 0}, {"stopFrame", 300}}});
@@ -227,23 +230,38 @@ void runHudE2ePerf(const char* hudDir) {
   for (const auto [width, height] : {std::pair{1024u, 768u}, {2388u, 1668u}, {1280u, 720u}, {2390u, 1170u}}) {
     checkPaint(*hud, source, width, height);
     const auto layout = vcam::computeHudViewportLayout(width, height);
-    const auto report = results.probe(*hud, {{"type", "auditLayout"}, {"width", layout.logicalWidth},
-                                            {"height", layout.logicalHeight}});
-    std::cout << std::format("[Layout] {}x{}: rails L/R {:.2f}/{:.2f} px, actions R {:.2f} px, "
-                             "gear status/reveal {:.2f}/{:.2f} px, center {:.2f}%, with panel min {:.2f}%\n",
-                             layout.logicalWidth, layout.logicalHeight, report.at("left").get<double>(),
-                             report.at("right").get<double>(), report.at("actions").get<double>(),
-                             report.at("gear").get<double>(), report.at("reveal").get<double>(),
-                             report.at("clear").get<double>(), report.at("minPanelClear").get<double>());
-    if (layout.deviceScaleFactor > 1) {
-      checkTouches(*hud, results, layout, report);
+    double previousTop = 0, previousRail = 0;
+    for (double scale : {0.75, 1.0, 1.50}) {
+      state["viewfinder"]["uiScale"] = scale;
+      hud->postHostMessageJson(snapshot.dump());
+      std::cout << std::format("[Layout] {}x{} DIP, UI {:.2f}x: ", layout.logicalWidth,
+                               layout.logicalHeight, scale) << std::flush;
+      const auto report = results.probe(*hud, {{"type", "auditLayout"}, {"width", layout.logicalWidth},
+                                               {"height", layout.logicalHeight}, {"scale", scale}});
+      const double top = report.at("topHeight"), rail = report.at("railWidth");
+      require(top > previousTop && rail > previousRail, "Topbar height and rail width must grow at each scale");
+      previousTop = top;
+      previousRail = rail;
+      std::cout << std::format("top/rail/dial {:.2f}/{:.2f}/{:.2f} px, edges L/R/actions {:.2f}/{:.2f}/{:.2f} px, "
+                               "gear status/reveal {:.2f}/{:.2f} px, center {:.2f}%, with panel min {:.2f}%\n",
+                               top, rail, report.at("dialWidth").get<double>(),
+                               report.at("left").get<double>(), report.at("right").get<double>(),
+                               report.at("actions").get<double>(), report.at("gear").get<double>(),
+                               report.at("reveal").get<double>(), report.at("clear").get<double>(),
+                               report.at("minPanelClear").get<double>());
+      if (layout.deviceScaleFactor > 1 && scale >= 1) {
+        checkTouches(*hud, results, layout, report);
+      }
     }
+    results.probe(*hud, {{"type", "auditScaleSteps"}, {"width", layout.logicalWidth}, {"height", layout.logicalHeight}});
+    std::cout << "[Layout] All 16 stepper settings passed.\n";
   }
 
   vcam::D3D11HudCompositor compositor;
   require(compositor.initialize(source.device(), source.context()), "Initialize D3D11 compositor");
   // During timing only the incoming transport frames should drive repaints.
   state["transport"]["isRecording"] = false;
+  state["viewfinder"]["uiScale"] = 1.0;
   hud->postHostMessageJson(snapshot.dump());
   checkPerformance(source, *hud, compositor, 1280, 720, 180);
   checkPerformance(source, *hud, compositor, 2388, 1668, 120);

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { MockHost } from '../mock/MockHost'
 import { HudController } from '../bridge/controller'
@@ -9,6 +10,29 @@ function studio() {
   return host
 }
 describe('mock host', () => {
+  it('restores a valid UI scale across instances and clears it on reset', () => {
+    const key = 'vcam.hud.uiScale'
+    const emit = vi.fn()
+    try {
+      for (const invalid of ['bad', '0.5', '2']) {
+        localStorage.setItem(key, invalid)
+        expect(studio().state.viewfinder.uiScale).toBe(1)
+      }
+      const host = new MockHost(emit)
+      host.postMessage('{"type":"setUiScale","scale":1.347}')
+      expect(emit).toHaveBeenLastCalledWith({
+        type: 'statePatch', version: 1, patch: { viewfinder: { uiScale: 1.35 } },
+      })
+      const next = studio()
+      expect(next.state.viewfinder.uiScale).toBe(1.35)
+      next.reset()
+      expect(next.state.viewfinder.uiScale).toBe(1)
+      expect(localStorage.getItem(key)).toBeNull()
+      expect(studio().state.viewfinder.uiScale).toBe(1)
+    } finally {
+      localStorage.removeItem(key)
+    }
+  })
   it('merges partial camera edits, matches filmback dimensions, and computes horizontal FOV', () => {
     const h = studio()
     h.postMessage('malformed')

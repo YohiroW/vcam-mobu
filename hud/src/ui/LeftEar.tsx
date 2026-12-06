@@ -1,6 +1,6 @@
 import type { HudController } from '../bridge/controller'
 import type { HudState } from '../bridge/protocol'
-import { Panel, RailButton, Select, Slider, Toggle, type EarTab } from './Controls'
+import { Panel, RailButton, Select, Slider, Toggle, UiScaleControl, type EarTab } from './Controls'
 import { dialTarget, type Binding } from './dialTargets'
 import { filmbacks, L } from './labels'
 
@@ -111,6 +111,7 @@ export function LeftEar({
       )}
       {tab === 'viewfinder' && (
         <Panel side="left" title={L.viewfinder} close={close}>
+          <UiScaleControl value={v.uiScale} onChange={c.setUiScale} />
           <Select
             label={L.aspect}
             value={v.matteAspect}
