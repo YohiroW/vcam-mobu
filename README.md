@@ -12,21 +12,40 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture and a
   - DataChannel Protocol & Session State (`ARKitTransform`, `Touch*`, `Command`, `VCamStringPromptResponse`)
   - D3D11 Animated Test Pattern & Cross-Vendor Media Foundation H.264 MFT Encoder (`nvenc`, `amf`, `qsv`, `sw`)
 - `common/` — `vcam_ipc` static library for loopback IPC, D3D11 frame sharing, pose filters and camera modifiers
-- `tests/` — Wire protocol, IPC, camera modifiers, H.264 encoding and WGL frame transport tests
+- `tests/` — Wire protocol, IPC, camera modifiers, WGL frame transport, responsive HUD layout, high-DPI touch and H.264 compositing/encoding tests
 - `plugins/motionbuilder/` — Native OpenReality device and SDK-independent OpenGL frame bridge
 - `cmake/` — CMake modules (`FindMbedTLS.cmake`) and MbedTLS user config bridging `FetchContent` dependencies
 - `scripts/` — MotionBuilder plugin deployment helper (`install_mobu_plugin.ps1`)
-- `hud/` — Reserved for Unreal VCam-style offscreen Web HUD (Stage 3)
+- `hud/` — Vite, TypeScript and Preact Web HUD. CEF loads the built bundle offline at `vcam://hud/index.html`. The browser preview runs a mock host implementing the same [JSON Bridge v1](hud/docs/HUD_BRIDGE_SCHEMA.md).
 
 ## Build (Windows x64 + VS 2026 / MSVC + Ninja)
 
-From a Visual Studio x64 developer prompt (or calling `vcvars64.bat`):
+Build the HUD bundle first using the commands below. From a Visual Studio x64 developer prompt, configure and build the gateway and run CTest.
 
 ```bat
-cmake --preset windows-relwithdebinfo
+cmake --preset windows-relwithdebinfo -DVCAM_ENABLE_CEF_HUD=ON
 cmake --build --preset windows-relwithdebinfo
 ctest --test-dir build --output-on-failure
 ```
+
+| CMake option | Default | Purpose |
+|---|---|---|
+| `VCAM_ENABLE_CEF_HUD` | `ON` | Builds the CEF renderer and stages its runtime and `vcam_hud_helper.exe` beside the gateway. Set to `OFF` for a video-only build. |
+| `VCAM_CEF_ROOT` | Empty | Set to the root of a pre-extracted matching CEF 156 Windows x64 distribution. An empty value fetches the pinned distribution. |
+| `VCAM_BUILD_MOBU_PLUGIN` | `OFF` | Builds the native device against the release selected by `MOBU_SDK_DIR`. |
+
+## Web HUD Preview & Build
+
+Run these from the repository root. The dev server prints its preview address. Open **MOCK** to try the 4:3 tablet, wide tablet, 16:9 monitor or ultra-wide phone presets. The tablet layout covers aspect ratios through 1.65, including 16:10. The outline gear shows where Unreal VCam places its native Settings button. Stop the dev server with Ctrl+C before continuing in the same shell.
+
+```sh
+pnpm --dir hud install
+pnpm --dir hud dev
+pnpm --dir hud build
+pnpm --dir hud test
+```
+
+The gateway and the CEF tests load `hud/dist/` directly. Rebuild the bundle after editing the HUD.
 
 ## Running the Gateway
 
@@ -43,6 +62,9 @@ ctest --test-dir build --output-on-failure
 | `--streamer <ascii>` | `MobuVCam` | WebRTC streamer ID shown to client |
 | `--encoder <mode>` | `auto` | `auto`, `nvenc`, `amf`, `qsv`, `sw` |
 | `--source <source>` | `auto` | `auto` switches between live frames and pattern, `mobu` waits for live frames, `pattern` always generates a pattern |
+| `--no-hud` | HUD enabled | Streams video without the overlay. |
+| `--hud-dir <path>` | Auto-detect | Directory containing the built HUD's `index.html` and assets. The gateway checks beside the executable and in the project layout. |
+| `--hud-url <url>` | `vcam://hud/index.html` | Overrides the CEF entry URL, for example with a local Vite dev server. |
 | `--ipc-pose-port <port>` | `19850` | Loopback UDP pose destination |
 | `--ipc-ctrl-port <port>` | `19851` | Loopback TCP NDJSON listener |
 | `--frame-shm <name>` | `Local\UnrealVCamMobu_FrameCtrl_v1` | Named frame control mapping shared with the producer |
@@ -105,9 +127,15 @@ $env:MOTIONBUILDER_PLUGIN_PATH = (@($pluginDir, $env:MOTIONBUILDER_PLUGIN_PATH) 
 2. In MotionBuilder, drag **Unreal VCam** from **Asset Browser → Templates → Devices** into the scene. Select the device in the Navigator and click **Create VCam Camera** to create and bind a free camera, or choose an existing **Target Camera**. **Auto Detach Interest** is on by default so the phone can drive rotation. Turn it off before selecting a camera whose Interest you want to keep. Enable **Online** and **Live** to see connection, stream, and pose telemetry.
 3. **Auto** attempts to render the target camera at the requested resolution. If the renderer cannot retain the offscreen framebuffer, Auto captures the main viewport. Select the target camera in the viewer for matching framing in **MainViewport**. Forced **OffscreenCamera** reports a capture failure if the host cannot render there. **Force PBO/SHM** selects CPU readback for machines where the producer and gateway cannot share a D3D11 adapter.
 4. Connect the iOS app to **MobuVCam** as described above. Move the phone and verify both the camera in MotionBuilder and the streamed image. Changes to the phone's requested resolution are applied on the control connection. The device width and height fields also accept manual overrides. The FPS field limits capture independently of the timeline rate.
-5. Use **Hold** to clutch the camera, **Zero Out** to reset position and heading, and **Kill Roll** to level it. **Axis Scale** multiplies the incoming translation scale per axis. To record into a take, arm the device's recording control and press **Record** in MotionBuilder. Move the phone, stop recording, disable **Live**, and scrub the take to inspect the camera's translation and rotation curves.
+5. Use the HUD on the connected device to operate the bound camera. MotionBuilder reports evaluated camera, modifier, take and transport changes back to the HUD.
 
-The device accepts the v1 camera, modifier and transport JSON commands. The current gateway forwards phone poses and resolution changes. Filmback values cross IPC in millimetres and convert to inches for the SDK. Focal length stays in millimetres. Focus distance uses scene units. MotionBuilder exposes a DOF focus angle, so the device leaves the IPC f-stop value unapplied. [Autodesk film settings](https://help.autodesk.com/cloudhelp/2018/ENU/MotionBuilder/files/GUID-D4452744-5D8F-4E51-AF4B-7C85B7367F78.htm)
+| Control | Operation |
+|---|---|
+| Lens and filmback | Drag the left curved dial for focal length and the right dial for focus distance. The outer ring selects presets and the inner ring makes fine adjustments. Tap a top readout to open its settings. **IRIS** reads and writes the bound camera's custom **VCam Aperture** f-stop property. Filmback travels over IPC in millimetres and converts to inches in the SDK. |
+| Joysticks | Both sticks start visible. Tap **STICKS** on the bottom bar to hide or restore them. Drag the left stick to strafe and dolly, and the right stick to crane and pan. In **JOYSTICKS**, choose **LOCAL FLIGHT** to translate along the camera's orientation or **PLANAR** to travel relative to its heading. |
+| Tracking | Press and hold **HOLD** to clutch, then release to resume. A quick tap locks the clutch and a second tap unlocks it. **ZERO** recenters position and heading. **KILL ROLL** levels the camera. **SCALE** adjusts translation per axis and stabilization. |
+| Timeline and recording | Expand **TIMELINE** to scrub, step frames, jump to the ends, play, pause or toggle looping. Arm device recording in MotionBuilder and tap **REC** to record into the active take. Stop recording, disable **Live**, and scrub the take to inspect the camera curves. |
+| Takes and bookmarks | Open **TAKES** to switch takes or create one. New take and bookmark names use the iPhone's native `StringPrompt`. In **BOOKMARKS**, save or recall a camera pose and lens settings, or step between bookmarks using the **BM** arrows. Saving the scene persists the bookmarks and current selection in the `.fbx`. |
 
 ## Plugin IPC & Bridge API
 

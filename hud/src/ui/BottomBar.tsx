@@ -132,6 +132,13 @@ export function BottomBar({
           <Icon name="kill" />
           {L.killRoll}
         </button>
+        <button
+          class="sticks-toggle"
+          aria-pressed={c.state.joysticks.visible}
+          onClick={() => c.local({ joysticks: { visible: !c.state.joysticks.visible } })}
+        >
+          {L.sticks}
+        </button>
         <div class="bm-step">
           <button
             aria-label={L.prev + ' ' + L.bookmark}

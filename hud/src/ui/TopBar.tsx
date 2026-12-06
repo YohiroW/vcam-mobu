@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact'
 import type { HudState } from '../bridge/protocol'
 import { Icon } from './Controls'
-import { focusText, formatNumber, L } from './labels'
+import { filmbackText, focusText, formatNumber, L } from './labels'
 export type Readout = 'focal' | 'filmback' | 'focus' | 'iris'
 export function TopBar({
   s,
@@ -27,16 +27,13 @@ export function TopBar({
   }
   const readings = {
     focal: formatNumber(camera.focalLengthMm) + ' mm',
-    filmback: camera.filmbackName,
+    filmback: filmbackText(camera),
     focus: focusText(camera.focusDistanceCm),
     iris: 'f/' + formatNumber(camera.aperture),
   }
   return (
     <header class="topbar">
       <div class="readouts glass">
-        <div class="monitor-mark" title={L.monitor}>
-          <Icon name="aperture" />
-        </div>
         {(Object.keys(readings) as Readout[]).map((k) => (
           <button key={k} onClick={() => open(k)}>
             <small>{L[k]}</small>
@@ -51,7 +48,7 @@ export function TopBar({
           <time>{t.timecode}</time>
         </div>
         <button class="take-pill" onClick={takes}>
-          {t.takeName}
+          {t.takeName || L.takes}
         </button>
         {t.isRecording && <b class="rec-tally">{L.rec}</b>}
         <div class="stream">

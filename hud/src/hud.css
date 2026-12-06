@@ -3,7 +3,7 @@
 }
 :root {
   color-scheme: dark;
-  --glass: rgba(10, 13, 18, 0.74);
+  --glass: rgba(9, 13, 18, 0.66);
   --solid: #11181d;
   --hair: rgba(255, 255, 255, 0.14);
   --text: #edf3f3;
@@ -26,10 +26,6 @@ body,
   height: 100%;
   overflow: hidden;
   background: transparent;
-}
-#app {
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
 }
 button,
 select,
@@ -147,19 +143,24 @@ button,
   stroke-width: 4;
 }
 .safe {
-  --pad: clamp(10px, 1.5cqw, 26px);
-  --top: 58px;
-  --bottom: 52px;
-  --rail: 66px;
-  --key: 58px;
-  --dial: 98px;
-  --gap: 10px;
+  --touch: 44px;
+  --pad: clamp(6px, 0.85cqw, 12px);
+  --pad-bottom: clamp(10px, 1.4cqh, 16px);
+  --app-gear-clearance: clamp(48px, 5.2cqw, 56px);
+  --top: 44px;
+  --bottom: 42px;
+  --rail: 52px;
+  --key: 48px;
+  --dial: 74px;
+  --gap: 5px;
+  --stick: clamp(62px, 7.2cqw, 108px);
+  --stick-offset: calc(var(--rail) + var(--gap) + var(--dial) - var(--stick));
   --sequence: 0px;
   position: absolute;
   left: calc(max(var(--sl), env(safe-area-inset-left)) + var(--pad));
   right: calc(max(var(--sr), env(safe-area-inset-right)) + var(--pad));
   top: calc(max(var(--st), env(safe-area-inset-top)) + var(--pad));
-  bottom: calc(max(var(--sb), env(safe-area-inset-bottom)) + var(--pad));
+  bottom: calc(max(var(--sb), env(safe-area-inset-bottom)) + var(--pad-bottom));
   pointer-events: none;
 }
 .safe.sequencing {
@@ -196,6 +197,18 @@ button,
 }
 .topbar {
   z-index: 2;
+  padding-right: var(--app-gear-clearance);
+}
+.mock-gear {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--app-gear-clearance);
+  height: var(--top);
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
 }
 .readouts,
 .status,
@@ -232,7 +245,10 @@ button,
   border-left: 1px solid var(--hair);
   border-radius: 0;
 }
-.readouts button:nth-child(3) {
+.readouts button:first-child {
+  border-left: 0;
+}
+.readouts button:nth-child(2) {
   max-width: 17cqw;
 }
 .readouts strong,
@@ -274,16 +290,6 @@ small,
 .dial-caption {
   color: var(--muted);
 }
-.monitor-mark {
-  display: grid;
-  place-items: center;
-  color: var(--cyan);
-  width: 44px;
-}
-.monitor-mark .icon {
-  width: 26px;
-  height: 26px;
-}
 .status {
   padding: 0 7px 0 14px;
   gap: 12px;
@@ -300,6 +306,15 @@ small,
   padding: 5px 7px;
   font-size: 11px;
   max-width: 10cqw;
+}
+.take-pill,
+.eye,
+.reveal,
+.panel header button,
+.bm-step button,
+.transport-keys button {
+  min-width: var(--touch);
+  min-height: var(--touch);
 }
 .stream {
   border-left: 1px solid var(--hair);
@@ -334,9 +349,14 @@ small,
 .eye {
   color: #c9d4d5;
 }
+.status button,
+.bm-step button {
+  min-height: 0;
+  height: 100%;
+}
 .reveal {
   position: absolute;
-  right: 0;
+  right: var(--app-gear-clearance);
   top: 0;
   opacity: 0.67;
 }
@@ -380,6 +400,7 @@ small,
   position: relative;
   border-radius: 0;
   width: 100%;
+  padding-inline: 2px;
 }
 .rail-key + .rail-key,
 .record {
@@ -392,6 +413,7 @@ small,
 .rail-key span,
 .record span {
   font-size: 8px;
+  letter-spacing: 0;
 }
 .selected {
   color: var(--cyan) !important;
@@ -479,11 +501,9 @@ small,
 }
 .dial-caption,
 .stick-group > span {
-  padding: 3px 6px;
   color: #dce6e6;
-  background: rgba(10, 13, 18, 0.74);
-  border: 1px solid var(--hair);
-  border-radius: 3px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  white-space: nowrap;
   font-size: 9px;
 }
 .dial-badge {
@@ -498,30 +518,32 @@ small,
 }
 .stick-group {
   position: absolute;
-  bottom: clamp(4px, 2.2cqh, 30px);
+  bottom: var(--gap);
+  width: var(--stick);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 6px;
 }
 .stick-left {
-  left: calc(var(--rail) + var(--dial) + 2 * var(--gap));
+  left: var(--stick-offset);
 }
 .stick-right {
-  right: calc(var(--rail) + var(--dial) + 2 * var(--gap));
+  right: var(--stick-offset);
 }
 .stick-pad {
-  width: clamp(80px, 8.6cqw, 148px);
+  width: var(--stick);
   aspect-ratio: 1;
   border-radius: 50%;
   touch-action: none;
   cursor: grab;
-  background: rgba(10, 13, 18, 0.5);
-  box-shadow: 0 2px 8px #0002;
+  background: rgba(10, 13, 18, 0.34);
 }
 .stick-pad.held {
   cursor: grabbing;
 }
 .stick-pad svg {
+  display: block;
   width: 100%;
   height: 100%;
   fill: none;
@@ -587,6 +609,20 @@ small,
   flex-direction: column;
   gap: 10px;
   font-size: 13px;
+}
+.panel-scroll > * {
+  flex-shrink: 0;
+}
+.panel-scroll :is(button, select, input) {
+  min-height: var(--touch);
+}
+.panel-scroll .presets button,
+.item-row > button:last-child {
+  min-width: var(--touch);
+}
+.data-line b {
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 .slider,
 .select {
@@ -662,6 +698,10 @@ select,
   gap: 3px;
   flex-wrap: wrap;
 }
+.control-group .presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .presets button,
 .text-button,
 .primary,
@@ -672,7 +712,7 @@ select,
 }
 .presets button {
   flex: 1;
-  min-height: 27px;
+  min-height: var(--touch);
 }
 .primary {
   color: var(--cyan);
@@ -715,6 +755,17 @@ select,
   top: auto;
   bottom: 0;
   height: var(--bottom);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+}
+.pose {
+  justify-self: start;
+}
+.actions {
+  justify-self: end;
+}
+.sticks-toggle[aria-pressed='true'] {
+  color: var(--cyan);
 }
 .pose,
 .actions {
@@ -750,7 +801,7 @@ select,
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 0 clamp(6px, 0.8cqw, 14px);
+  padding: 0 clamp(6px, 0.55cqw, 10px);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.045em;
@@ -768,7 +819,7 @@ select,
 .bm-step {
   border-left: 1px solid var(--hair);
   font: 600 10px var(--mono);
-  height: 70%;
+  height: 100%;
 }
 .bm-step .icon {
   width: 12px;
@@ -788,17 +839,24 @@ select,
   padding: 9px;
 }
 .ruler {
+  position: relative;
   flex: 1;
   min-width: 0;
-  padding-top: 2px;
+  display: grid;
+  align-content: start;
+  min-height: var(--touch);
   background: repeating-linear-gradient(90deg, transparent 0 11px, #c8d7dd50 11px 12px) left bottom/100% 4px
     no-repeat;
 }
 .ruler label {
   font-size: 10px;
+  pointer-events: none;
 }
 .ruler input {
-  height: 20px;
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  padding-top: 13px;
 }
 .mock-bar {
   position: relative;
@@ -868,31 +926,29 @@ select,
   gap: 7px;
   margin-top: 16px;
 }
-@container (max-height: 580px) or (max-width: 950px) {
+/* Short fields put the pads beside the dial hit areas instead of underneath. */
+@container (max-height: 660px) {
   .safe {
-    --pad: 8px;
-    --top: 41px;
-    --bottom: 37px;
-    --rail: 52px;
-    --key: 42px;
-    --dial: 68px;
-    --gap: 6px;
+    --stick-offset: calc(var(--rail) + var(--dial) + var(--gap));
+  }
+}
+@container (max-height: 540px) {
+  .safe {
+    --touch: 36px;
+    --top: 36px;
+    --bottom: 34px;
+    --rail: 44px;
+    --key: 38px;
+    --dial: 58px;
+    --gap: 4px;
+    --stick: 58px;
   }
   .safe.sequencing {
-    --sequence: 43px;
-  }
-  .field {
-    --key: min(42px, 18cqh);
+    --sequence: 48px;
   }
   .readouts button {
     padding: 0 8px;
     gap: 2px;
-  }
-  .monitor-mark {
-    width: 28px;
-  }
-  .monitor-mark .icon {
-    width: 19px;
   }
   .readouts strong,
   .clock time {
@@ -930,7 +986,6 @@ select,
   .rail-key span,
   .record span {
     font-size: 7px;
-    letter-spacing: 0.01em;
   }
   .rail-key .icon {
     height: 16px;
@@ -944,16 +999,12 @@ select,
     width: 12px;
     height: 12px;
   }
-  .stick-pad {
-    width: 62px;
-  }
   .stick-group {
     gap: 3px;
-    bottom: 1px;
   }
   .stick-group > span,
   .dial-caption {
-    font-size: 7px;
+    font-size: 9px;
   }
   .pose > div {
     padding: 0 6px;
@@ -961,7 +1012,7 @@ select,
   }
   .pose strong,
   .timeline-pill b {
-    font-size: 10px;
+    font-size: 12px;
   }
   .actions button {
     font-size: 9px;
@@ -1002,10 +1053,9 @@ select,
   .transport-keys .icon {
     height: 15px;
   }
-  .ruler input {
-    height: 15px;
-  }
   .sequencer {
+    left: calc(var(--rail) + var(--gap));
+    right: calc(var(--rail) + var(--gap));
     gap: 8px;
     padding: 2px 8px;
   }
@@ -1015,7 +1065,6 @@ select,
   }
 }
 @container (max-width: 660px) {
-  .monitor-mark,
   .clock small,
   .actions > .hold .icon,
   .actions > button .icon,
@@ -1028,6 +1077,7 @@ select,
     align-content: flex-start;
   }
   .safe {
+    --touch: 32px;
     --top: 83px;
     --bottom: 80px;
     --dial: 44px;
@@ -1037,19 +1087,31 @@ select,
   .status {
     height: 36px;
   }
-  .readouts button:nth-child(3) {
+  .readouts button:nth-child(2) {
     max-width: 33cqw;
   }
   .take-pill {
     max-width: 24cqw;
   }
   .bottom {
+    display: flex;
     flex-wrap: wrap;
     justify-content: center;
     align-content: end;
   }
   .bottom > * {
     height: 33px;
+  }
+  .rail {
+    max-height: 100%;
+    overflow-y: auto;
+  }
+  .rail button {
+    flex: none;
+  }
+  .sequencer {
+    left: 0;
+    right: 0;
   }
   .actions {
     order: 3;
@@ -1066,12 +1128,6 @@ select,
   .safe[data-panel='left'] .dial-left,
   .safe[data-panel='right'] .dial-right {
     visibility: hidden;
-  }
-  .stick-left {
-    left: calc(var(--rail) + 5px);
-  }
-  .stick-right {
-    right: calc(var(--rail) + 5px);
   }
   .mock-sheet {
     right: 0;

@@ -98,6 +98,6 @@ The current MotionBuilder handler implements focal length, filmback, focus, moti
 
 From `hud/`, run `pnpm install` and `pnpm dev`. The HUD selects the mock automatically when the native transport is absent. `?mock=1` forces it and `?mockBar=0` hides the toolbar. The mock passes incoming messages through the same installed `window.vcamHud` endpoint as a native host.
 
-Open **MOCK** to select the full window, iPhone 14 landscape (844 × 390, 47 px side insets and 21 px bottom inset) or iPad Pro (1194 × 834, 24 px top and 20 px bottom). The device preview scales the logical surface to fit the window. Choose the studio, checkerboard, dark or bright backdrop, toggle DCC connection or handheld sway, inspect the last 32 outbound JSON messages, or reset the studio. Bookmark and take prompts support Enter, Escape, confirm and cancel.
+Open **MOCK** to select the full window, Tablet 4:3 (1024 × 768), Tablet Wide (1194 × 834), Monitor 16:9 (1280 × 720) or Phone Wide (869 × 425). Presets use zero host insets and scale the logical surface to fit the window. An outline marks the native Settings gear position. Choose the studio, checkerboard, dark or bright backdrop, toggle DCC connection or handheld sway, inspect the last 32 outbound JSON messages, or reset the studio. Bookmark and take prompts support Enter, Escape, confirm and cancel.
 
 `pnpm typecheck`, `pnpm test` and `pnpm build` verify the TypeScript project, Vitest suite and offline bundle. `pnpm preview` serves the built bundle for ordinary browser testing. The native scheme serves the same assets directly.

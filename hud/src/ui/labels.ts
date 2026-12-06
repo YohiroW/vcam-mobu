@@ -1,3 +1,5 @@
+import type { HudState } from '../bridge/protocol'
+
 export const L = {
   focal: 'FOCAL',
   filmback: 'FILMBACK',
@@ -13,6 +15,7 @@ export const L = {
   viewfinder: 'VIEWFINDER',
   scale: 'SCALE',
   joysticks: 'JOYSTICKS',
+  sticks: 'STICKS',
   bookmarks: 'BOOKMARKS',
   takes: 'TAKES',
   timeline: 'TIMELINE',
@@ -95,8 +98,10 @@ export const L = {
   viewport: 'Viewport',
   backdrop: 'Backdrop',
   full: 'Full window',
-  phone: 'iPhone 14',
-  tablet: 'iPad Pro',
+  tablet43: 'Tablet 4:3',
+  tabletWide: 'Tablet Wide',
+  desktop: 'Monitor 16:9',
+  phone: 'Phone Wide',
   studio: 'Studio 3D',
   checker: 'Alpha checkerboard',
   dark: 'Dark',
@@ -106,7 +111,6 @@ export const L = {
   inspector: 'Bridge inspector',
   confirm: 'Confirm',
   cancel: 'Cancel',
-  monitor: 'VCam',
   cameraA: 'CAM A',
   tracking: 'Tracking',
   control: 'Control',
@@ -145,6 +149,15 @@ export const focusText = (cm: number) => {
   return cm < 100 ? Math.round(cm) + ' cm' : (cm / 100).toFixed(2) + ' m'
 }
 export const formatNumber = (n: number) => String(Number(n.toFixed(2)))
+export function filmbackText({ filmbackName, filmWidthMm, filmHeightMm }: HudState['camera']) {
+  if (filmbacks.some((preset) => preset.name === filmbackName)) {
+    return filmbackName
+  }
+  if (filmWidthMm > 0 && filmHeightMm > 0) {
+    return `${formatNumber(filmWidthMm)}×${formatNumber(filmHeightMm)} mm`
+  }
+  return filmbackName || L.empty
+}
 export const frameText = (frame: number) =>
   String(Math.abs(frame))
     .padStart(4, '0')

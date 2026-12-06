@@ -38,12 +38,18 @@ target_link_libraries(vcam_hud_bridge_tests PRIVATE vcam_core)
 add_test(NAME vcam_hud_bridge_tests COMMAND vcam_hud_bridge_tests)
 
 if(VCAM_ENABLE_CEF_HUD)
-  add_executable(vcam_cef_hud_smoke_test test_cef_hud_smoke.cpp)
-  target_compile_options(vcam_cef_hud_smoke_test PRIVATE /utf-8)
+  add_executable(vcam_cef_hud_smoke_test test_cef_hud_smoke.cpp test_hud_e2e_perf.cpp)
+  target_compile_options(vcam_cef_hud_smoke_test PRIVATE /W4 /utf-8)
   target_link_libraries(vcam_cef_hud_smoke_test PRIVATE vcam_hud)
   set_target_properties(vcam_cef_hud_smoke_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gateway")
   add_test(NAME vcam_cef_hud_smoke_test COMMAND vcam_cef_hud_smoke_test "${PROJECT_SOURCE_DIR}/hud/dist")
   add_test(NAME vcam_cef_hud_smoke_warp COMMAND vcam_cef_hud_smoke_test "${PROJECT_SOURCE_DIR}/hud/dist" --warp)
+  add_test(NAME vcam_hud_e2e_perf_test COMMAND "${CMAKE_COMMAND}"
+    "-DHUD_DIST=${PROJECT_SOURCE_DIR}/hud/dist"
+    "-DTEST_EXE=$<TARGET_FILE:vcam_cef_hud_smoke_test>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/run_hud_audit.cmake")
+  set_tests_properties(vcam_hud_e2e_perf_test PROPERTIES
+    RUN_SERIAL TRUE TIMEOUT 90 PASS_REGULAR_EXPRESSION "Verified native HUD bridge")
   set_tests_properties(vcam_cef_hud_smoke_test vcam_cef_hud_smoke_warp PROPERTIES
     TIMEOUT 60 PASS_REGULAR_EXPRESSION "Verified native HUD bridge")
 endif()

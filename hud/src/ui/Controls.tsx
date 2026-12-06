@@ -25,7 +25,7 @@ const paths = {
   loop: 'M4 10V8a3 3 0 0 1 3-3h12l-3-3 M20 14v2a3 3 0 0 1-3 3H5l3 3 M16 8l3-3 M8 16l-3 3',
   trash: 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v6 M14 10v6',
   mock: 'M3 4h18v13H3z M8 21h8 M12 17v4',
-  aperture: 'M12 2l9 5v10l-9 5-9-5V7z M12 2l4 8 M21 7l-5 7 M21 17l-9-1 M12 22l-4-8 M3 17l5-7 M3 7l9 1',
+  settings: 'M10 2h4l.7 2.7 2 .9 2.4-.9 2 3.5-1.9 1.9.2 2-.2 1.9 1.9 1.9-2 3.5-2.4-.9-2 .9L14 22h-4l-.7-2.7-2-.9-2.4.9-2-3.5 1.9-1.9-.2-1.9.2-2-1.9-1.9 2-3.5 2.4.9 2-.9z M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
 } as const
 export type IconName = keyof typeof paths
 export function Icon({ name }: { name: IconName }) {

@@ -196,14 +196,41 @@ bool HudBridge::validCommand(const Json& cmd) {
   return false;
 }
 
+HudViewportLayout computeHudViewportLayout(uint32_t physicalWidth, uint32_t physicalHeight) {
+  HudViewportLayout layout{physicalWidth, physicalHeight, 1, 1, 1.f, "desktop"};
+  const double aspect = double(physicalWidth) / std::max(1u, physicalHeight);
+  const auto scaleForHeight = [physicalHeight](double targetHeight) {
+    const double quarterSteps = std::round(4.0 * physicalHeight / targetHeight);
+    return static_cast<float>(std::clamp(quarterSteps / 4.0, 1.0, 3.0));
+  };
+  if (aspect <= 1.65) {
+    layout.deviceHint = "tablet";
+    if (physicalHeight > 960) {
+      layout.deviceScaleFactor = scaleForHeight(800);
+    }
+  } else if (aspect >= 1.95) {
+    layout.deviceHint = "phone";
+    layout.deviceScaleFactor = scaleForHeight(420);
+  } else if (physicalHeight > 900) {
+    layout.deviceScaleFactor = scaleForHeight(720);
+  }
+
+  const auto toDip = [scale = double(layout.deviceScaleFactor)](uint32_t pixels) {
+    return std::max(1u, static_cast<uint32_t>(std::llround(pixels / scale)));
+  };
+  layout.logicalWidth = toDip(physicalWidth);
+  layout.logicalHeight = toDip(physicalHeight);
+  return layout;
+}
+
 HudBridge::Json HudBridge::viewport(uint32_t width, uint32_t height) {
-  const bool phone = static_cast<double>(width) >= height * 2.05;
+  const auto layout = computeHudViewportLayout(width, height);
   return {{"type", "viewportMetrics"},
-          {"width", width},
-          {"height", height},
-          {"deviceHint", phone ? "phone" : "desktop"},
-          {"safeArea",
-           {{"left", phone ? 44 : 0}, {"right", phone ? 44 : 0}, {"top", 0}, {"bottom", phone ? 18 : 0}}}};
+          {"width", layout.logicalWidth},
+          {"height", layout.logicalHeight},
+          {"deviceHint", layout.deviceHint},
+          {"safeArea", {{"left", layout.safeLeft}, {"right", layout.safeRight},
+                        {"top", layout.safeTop}, {"bottom", layout.safeBottom}}}};
 }
 
 HudBridge::Json HudBridge::snapshot() const {

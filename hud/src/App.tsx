@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useState } from 'preact/hooks'
 import type { HudController } from './bridge/controller'
 import type { ViewportMetrics } from './bridge/protocol'
 import { StudioViewport, type Backdrop } from './mock/StudioViewport'
-import { MockBar, type Device } from './mock/MockBar'
+import { devicePresets, MockBar, type Device } from './mock/MockBar'
 import { StringPromptModal } from './mock/StringPromptModal'
 import { TopBar, type Readout } from './ui/TopBar'
 import { LeftEar } from './ui/LeftEar'
@@ -20,36 +20,17 @@ function windowSize() {
   return { width: window.innerWidth, height: window.innerHeight }
 }
 function mockViewport(device: Device, width: number, height: number): ViewportMetrics {
-  if (device === 'phone') {
-    return {
-      type: 'viewportMetrics',
-      deviceHint: 'phone',
-      width: 844,
-      height: 390,
-      safeArea: { left: 47, right: 47, top: 0, bottom: 21 },
-    }
+  if (device !== 'full') {
+    width = devicePresets[device].width
+    height = devicePresets[device].height
   }
-  if (device === 'tablet') {
-    return {
-      type: 'viewportMetrics',
-      deviceHint: 'tablet',
-      width: 1194,
-      height: 834,
-      safeArea: { left: 0, right: 0, top: 24, bottom: 20 },
-    }
-  }
-  const env = getComputedStyle(document.getElementById('app')!)
+  const aspect = width / Math.max(1, height)
   return {
     type: 'viewportMetrics',
     width,
     height,
-    deviceHint: Math.min(width, height) < 500 ? 'phone' : 'desktop',
-    safeArea: {
-      left: parseFloat(env.paddingLeft),
-      right: parseFloat(env.paddingRight),
-      top: parseFloat(env.paddingTop),
-      bottom: parseFloat(env.paddingBottom),
-    },
+    deviceHint: aspect <= 1.65 ? 'tablet' : aspect >= 1.95 ? 'phone' : 'desktop',
+    safeArea: { left: 0, right: 0, top: 0, bottom: 0 },
   }
 }
 
@@ -153,6 +134,7 @@ export function App({ c }: { c: HudController }) {
           recording={s.transport.isRecording}
         />
         <div class={'safe ' + (timeline ? 'sequencing' : '')} data-panel={panelSide}>
+          {c.mock && <span class="mock-gear" aria-hidden="true"><Icon name="settings" /></span>}
           {hidden ? (
             <button class="reveal glass" aria-label={L.show} onClick={() => visibility(false)}>
               <Icon name="eye" />

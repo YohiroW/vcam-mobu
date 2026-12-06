@@ -10,15 +10,53 @@ void require(bool ok, const char* message) {
     throw std::runtime_error(message);
   }
 }
+
+void checkViewports() {
+  constexpr vcam::HudViewportLayout cases[] = {
+      {1024, 768, 1024, 768, 1, "tablet"},
+      {2048, 1536, 1024, 768, 2, "tablet"},
+      {2732, 2048, 1093, 819, 2.5f, "tablet"},
+      {1194, 834, 1194, 834, 1, "tablet"},
+      {2388, 1668, 1194, 834, 2, "tablet"},
+      {2560, 1600, 1280, 800, 2, "tablet"},
+      {1280, 720, 1280, 720, 1, "desktop"},
+      {1920, 1080, 1280, 720, 1.5f, "desktop"},
+      {2560, 1440, 1280, 720, 2, "desktop"},
+      {3840, 2160, 1280, 720, 3, "desktop"},
+      {844, 390, 844, 390, 1, "phone"},
+      {2390, 1170, 869, 425, 2.75f, "phone"},
+      {2532, 1170, 921, 425, 2.75f, "phone"},
+      {1920, 888, 960, 444, 2, "phone"},
+      {1280, 590, 853, 393, 1.5f, "phone"},
+      {1584, 960, 1584, 960, 1, "tablet"},
+      {1585, 960, 1268, 768, 1.25f, "desktop"},
+      {1754, 900, 1754, 900, 1, "desktop"},
+      {1755, 900, 780, 400, 2.25f, "phone"},
+  };
+  for (const auto& expected : cases) {
+    const auto layout = vcam::computeHudViewportLayout(expected.physicalWidth, expected.physicalHeight);
+    const Json metrics{{"type", "viewportMetrics"}, {"width", expected.logicalWidth},
+                       {"height", expected.logicalHeight}, {"deviceHint", expected.deviceHint},
+                       {"safeArea", {{"left", 0}, {"right", 0}, {"top", 0}, {"bottom", 0}}}};
+    const bool matches = layout.physicalWidth == expected.physicalWidth &&
+        layout.physicalHeight == expected.physicalHeight && layout.deviceScaleFactor == expected.deviceScaleFactor &&
+        layout.logicalWidth == expected.logicalWidth && layout.logicalHeight == expected.logicalHeight &&
+        layout.deviceHint == expected.deviceHint && layout.safeLeft == expected.safeLeft &&
+        layout.safeRight == expected.safeRight && layout.safeTop == expected.safeTop &&
+        layout.safeBottom == expected.safeBottom;
+    if (!matches || HudBridge::viewport(expected.physicalWidth, expected.physicalHeight) != metrics) {
+      throw std::runtime_error("Viewport mismatch at " + std::to_string(expected.physicalWidth) + "x" +
+                               std::to_string(expected.physicalHeight));
+    }
+  }
+}
 } // namespace
 
 int main() try {
   HudBridge bridge;
   const auto initial = bridge.snapshot();
   require(initial["state"].size() == 10 && initial["version"] == 1, "Complete initial snapshot");
-  require(HudBridge::viewport(844, 390)["safeArea"]["bottom"] == 18 &&
-              HudBridge::viewport(1280, 720)["safeArea"]["right"] == 0,
-          "Viewport safe areas");
+  checkViewports();
   for (
       const char* bad :
       {R"({"type":"hudReady","version":2})", R"({"type":"requestState","stale":true})",

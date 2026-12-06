@@ -4,8 +4,20 @@
 #include "vcam/pose_math.hpp"
 #include <chrono>
 #include <map>
+#include <string_view>
 
 namespace vcam {
+
+struct HudViewportLayout {
+  uint32_t physicalWidth, physicalHeight;
+  uint32_t logicalWidth, logicalHeight;
+  float deviceScaleFactor;
+  std::string_view deviceHint;
+  // Logical insets. Unreal VCam negotiates an already-cropped stream.
+  uint32_t safeLeft{}, safeRight{}, safeTop{}, safeBottom{};
+};
+
+HudViewportLayout computeHudViewportLayout(uint32_t physicalWidth, uint32_t physicalHeight);
 
 // Accessed under GatewayServer's HUD lock so snapshots, edits and posted patches stay ordered.
 class HudBridge {

@@ -3,7 +3,18 @@ import type { HudController } from '../bridge/controller'
 import { Icon, Select, Toggle } from '../ui/Controls'
 import { L } from '../ui/labels'
 import type { Backdrop } from './StudioViewport'
-export type Device = 'full' | 'phone' | 'tablet'
+export const devicePresets = {
+  tablet43: { label: L.tablet43, width: 1024, height: 768 },
+  tabletWide: { label: L.tabletWide, width: 1194, height: 834 },
+  desktop: { label: L.desktop, width: 1280, height: 720 },
+  phone: { label: L.phone, width: 869, height: 425 },
+} as const
+export type Device = 'full' | keyof typeof devicePresets
+const viewportOptions: [Device, string][] = [['full', L.full]]
+for (const device of Object.keys(devicePresets) as (keyof typeof devicePresets)[]) {
+  const { label, width, height } = devicePresets[device]
+  viewportOptions.push([device, `${label} · ${width} × ${height}`])
+}
 export function MockBar({
   c,
   device,
@@ -57,11 +68,7 @@ export function MockBar({
           <Select
             label={L.viewport}
             value={device}
-            options={[
-              ['full', L.full],
-              ['phone', L.phone + ' · 844 × 390'],
-              ['tablet', L.tablet + ' · 1194 × 834'],
-            ]}
+            options={viewportOptions}
             onChange={setDevice}
           />
           <Select

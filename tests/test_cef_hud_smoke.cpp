@@ -9,20 +9,13 @@
 #include <iostream>
 #include <thread>
 
+void runHudE2ePerf(const char* hudDir);
+
 namespace {
 using namespace std::chrono_literals;
 using hud_test::require;
 
-template <class F> bool eventually(F condition) {
-  const auto deadline = std::chrono::steady_clock::now() + 12s;
-  do {
-    if (condition()) {
-      return true;
-    }
-    std::this_thread::sleep_for(25ms);
-  } while (std::chrono::steady_clock::now() < deadline);
-  return false;
-}
+using hud_test::eventually;
 
 void run(const char* hudDir, bool warp) {
   vcam::TestPatternSource source;
@@ -88,11 +81,11 @@ void run(const char* hudDir, bool warp) {
   touch.points[0].valid = false;
   hud->sendTouch(touch);
   hud->cancelAllTouches();
-  // Tap the eye at the right edge of the 1280x720 top bar. The real HUD must
+  // Tap the eye just inside the native Settings clearance. The real HUD must
   // dispatch its visibility command through the subprocess bridge.
   vcam::TouchMessage eye{
       vcam::TouchEventKind::Start,
-      {{.normX = 1236.f / 1280, .normY = 46.f / 720, .fingerId = 3, .normForce = 1, .valid = true}}};
+      {{.normX = 1180.f / 1280, .normY = 32.f / 720, .fingerId = 3, .normForce = 1, .valid = true}}};
   hud->sendTouch(eye);
   eye.kind = vcam::TouchEventKind::End;
   hud->sendTouch(eye);
@@ -115,7 +108,11 @@ int main(int argc, char** argv) {
   int result = 0;
   try {
     require(argc >= 2, "Expected built HUD path");
-    run(argv[1], argc == 3 && std::string_view(argv[2]) == "--warp");
+    if (argc == 3 && std::string_view(argv[2]) == "--perf") {
+      runHudE2ePerf(argv[1]);
+    } else {
+      run(argv[1], argc == 3 && std::string_view(argv[2]) == "--warp");
+    }
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;
     result = 1;

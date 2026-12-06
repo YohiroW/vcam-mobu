@@ -1,4 +1,5 @@
 #include "vcam/hud_renderer.hpp"
+#include "vcam/hud_bridge.hpp"
 #include "cef_scheme.hpp"
 #include "include/cef_app.h"
 #include "include/cef_client.h"
@@ -101,7 +102,7 @@ class HudClient final : public CefClient,
 public:
   HudClient(const HudRendererConfig& cfg, ID3D11Device* device, ID3D11DeviceContext* context,
             IHudRenderer::Callback message, IHudRenderer::Callback log)
-      : width(cfg.width), height(cfg.height), device_(device), context_(context),
+      : layout_(computeHudViewportLayout(cfg.width, cfg.height)), device_(device), context_(context),
         message_(std::move(message)), log_(std::move(log)),
         url_(cfg.urlOverride.empty() ? "vcam://hud/index.html" : cfg.urlOverride),
         fps_(std::clamp(cfg.fps, 15u, 60u)) {
@@ -220,15 +221,19 @@ public:
     }
   }
 
-  void GetViewRect(CefRefPtr<CefBrowser>, CefRect& rect) override { rect = CefRect(0, 0, width, height); }
+  void GetViewRect(CefRefPtr<CefBrowser>, CefRect& rect) override {
+    rect = CefRect(0, 0, layout_.logicalWidth, layout_.logicalHeight);
+  }
   bool GetScreenInfo(CefRefPtr<CefBrowser>, CefScreenInfo& info) override {
-    info.device_scale_factor = 1.0f;
-    info.rect = info.available_rect = CefRect(0, 0, width, height);
+    info.device_scale_factor = layout_.deviceScaleFactor;
+    info.rect = info.available_rect = CefRect(0, 0, layout_.logicalWidth, layout_.logicalHeight);
     return true;
   }
   void resize(uint32_t w, uint32_t h) {
-    width = w;
-    height = h;
+    if (layout_.physicalWidth == w && layout_.physicalHeight == h) {
+      return;
+    }
+    layout_ = computeHudViewportLayout(w, h);
     if (browser_) {
       browser_->GetHost()->NotifyScreenInfoChanged();
       browser_->GetHost()->WasResized();
@@ -296,9 +301,11 @@ public:
       CefTouchEvent ev;
       ev.pointer_type = CEF_POINTER_TYPE_TOUCH;
       ev.id = pt.fingerId;
-      ev.x = std::clamp(pt.normX * width, 0.f, float(width - 1));
-      ev.y = std::clamp(pt.normY * height, 0.f, float(height - 1));
-      ev.pressure = pt.normForce;
+      ev.x = std::clamp(pt.normX * layout_.logicalWidth, 0.f, float(layout_.logicalWidth - 1));
+      ev.y = std::clamp(pt.normY * layout_.logicalHeight, 0.f, float(layout_.logicalHeight - 1));
+      ev.radius_x = ev.radius_y = 10.f;
+      ev.rotation_angle = 0.f;
+      ev.pressure = msg.kind == TouchEventKind::End ? 0.f : (pt.normForce > 0.f ? pt.normForce : 1.f);
       if (msg.kind == TouchEventKind::Start) {
         if (!pt.valid || it != fingers_.end()) {
           continue;
@@ -405,7 +412,7 @@ private:
 
   // CEF owns browser, input and back buffer on the UI thread. Consumers borrow
   // a ref-counted front buffer for the next draw on the protected D3D context.
-  uint32_t width, height;
+  HudViewportLayout layout_;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11Device1> device1_;
   ComPtr<ID3D11DeviceContext> context_;

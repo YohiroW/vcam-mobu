@@ -6,8 +6,21 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <chrono>
+#include <thread>
 
 namespace hud_test {
+template <class F> bool eventually(F condition, std::chrono::milliseconds timeout = std::chrono::seconds(12)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  do {
+    if (condition()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return condition();
+}
+
 inline void require(bool ok, const char* what) {
   if (!ok) {
     throw std::runtime_error(what);
