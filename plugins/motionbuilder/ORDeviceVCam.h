@@ -32,6 +32,7 @@ public:
   FBPropertyBool ForceShm, Hold, KillRoll, AutoDetachInterest;
   FBPropertyVector3d AxisScale;
   FBPropertyDouble PositionCutoff, RotationCutoff;
+  FBPropertyString BookmarksJson;
   FBCamera* camera();
   // Camera configuration and modifier commands are called on the UI thread.
   bool hasCameraInterest();
@@ -42,6 +43,7 @@ public:
   VCamCaptureStats captureStats();
   VCamPoseStats poseStats();
   void zeroOut() { zeroRequested_ = true; }
+  void notifyStateChanged() { stateDirty_ = true; }
 
 private:
   bool start();
@@ -55,7 +57,12 @@ private:
   void updateInformation();
   void handle(const nlohmann::json& message);
   void transport(const vcam::ipc::Transport& command);
-  void reportState();
+  void handleTakeAction(const vcam::ipc::TakeAction& command);
+  void handleBookmarkAction(const vcam::ipc::BookmarkAction& command);
+  void handleJoystickConfig(const vcam::ipc::SetJoystickConfig& command);
+  void loadBookmarks();
+  void storeBookmarks();
+  vcam::ipc::MobuState readState();
   VCamCaptureSettings settings();
 
   FBSystem system_;
@@ -85,7 +92,13 @@ private:
   uint64_t lastRecorded_{};
   vcam::UdpPoseReceiver poses_;
   vcam::CameraModifierChain modifiers_;
+  vcam::IpcPosePacket lastControls_;
   double lastPoseTime_{};
+  Clock::time_point lastSync_{}, lastInput_{};
+  std::optional<vcam::ipc::BookmarkInfo> pendingTeleport_; // protected by sampleMutex_
+  std::atomic_bool localFlight_{};
+  std::atomic<float> moveSpeed_{1}, lookSpeed_{1};
+  uint64_t sampleSequence_{};
   uint64_t lastSequence_{};
   FBCamera* configuredCamera_{};
   int configuredWidth_{}, configuredHeight_{};
@@ -101,7 +114,11 @@ private:
   using Event = std::variant<bool, nlohmann::json>;
   std::deque<Event> queue_;
   vcam::TcpJsonClient client_;
-  bool connected_{}, stateDirty_{};
+  std::atomic_bool connected_{};
+  bool stateDirty_{}, bookmarksLoaded_{};
+  std::vector<vcam::ipc::BookmarkInfo> bookmarks_;
+  std::string activeBookmarkId_;
+  uint64_t nextBookmarkIndex_{1};
   uint32_t announced_{};
-  std::chrono::steady_clock::time_point nextReport_{};
+  vcam::MobuStatePublisher statePublisher_;
 };

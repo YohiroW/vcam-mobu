@@ -167,6 +167,18 @@ void GatewayServer::flushHudPatchLocked() {
   }
 }
 
+void GatewayServer::sendJoystickPoseLocked() {
+  IpcPosePacket packet;
+  packet.seq = ++poseSeq_;
+  hudBridge_.applyJoystickOnlyPose(packet);
+  poseSender_.send(packet);
+}
+
+void GatewayServer::resetInputLocked() {
+  hudBridge_.resetInput();
+  sendJoystickPoseLocked();
+}
+
 void GatewayServer::sendHudPrompt(const nlohmann::json& command) {
   const int16_t requestId = command["requestId"];
   const auto packet = buildStringPromptCommand(requestId, command["title"].get_ref<const std::string&>(),
@@ -219,7 +231,9 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
     hudBridge_.takePatch();
     if (type == "hudReady") {
       promptOwners_.clear();
-      hudBridge_.resetInput();
+      if (hudBridge_.hasActiveJoystick()) {
+        resetInputLocked();
+      }
       logLine("[HUD] Renderer bridge ready.");
     }
     return;
@@ -227,12 +241,16 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
   if (type == "setHudVisibility") {
     logLine(cmd["hidden"] == true ? "[HUD] Controls hidden." : "[HUD] Controls visible.");
   }
+  const bool wasFlying = hudBridge_.hasActiveJoystick();
   if (auto ipc = hudBridge_.applyCommand(cmd)) {
     // Both IPC transports trigger recenter in the current plugin. Deliver the
     // edge on TCP, or on the next pose if no control channel accepted it.
     if (!controlServer_.sendJson(*ipc) && type == "setModifiers" && cmd.value("zeroOut",false)) {
       hudBridge_.queueZeroPulse();
     }
+  }
+  if (wasFlying && !hudBridge_.hasActiveJoystick()) {
+    sendJoystickPoseLocked();
   }
   flushHudPatchLocked();
 }
@@ -252,7 +270,7 @@ void GatewayServer::releaseHudInput(uint64_t playerId) {
   });
   if (touchOwner_ == playerId) {
     hudRenderer_->cancelAllTouches();
-    hudBridge_.resetInput();
+    resetInputLocked();
     touchOwner_.reset();
   }
 }
@@ -317,17 +335,21 @@ bool GatewayServer::start(const GatewayConfig& config) {
       controlServer_.sendJson(makeIpcJson(ipc::RequestState{}));
     }
   };
-  callbacks.onMessage = [this](const nlohmann::json& message) {
+  callbacks.onMessage = [this, lastSummary = std::string{}](const nlohmann::json& message) mutable {
     if (message.contains("type") && message["type"] == ipc::MobuState::type) {
       try {
         const auto state = message.get<ipc::MobuState>();
         {
           std::lock_guard lock(hudMutex_);
-          hudBridge_.receiveMobuState(state);
+          hudBridge_.receiveMobuState(state, !state.cameraName.empty() && message.contains("positionCm"));
         }
-        logLine(std::format("[Mobu] camera='{}' take='{}' frame={} playing={} recording={} {} {}x{}",
-                            state.cameraName, state.takeName, state.currentFrame, state.isPlaying,
-                            state.isRecording, state.captureTransport, state.captureWidth, state.captureHeight));
+        auto summary = std::format("[Mobu] camera='{}' take='{}' playing={} recording={} {} {}x{}",
+            state.cameraName, state.takeName, state.isPlaying, state.isRecording,
+            state.captureTransport, state.captureWidth, state.captureHeight);
+        if (summary != lastSummary) {
+          logLine(summary);
+          lastSummary = std::move(summary);
+        }
       } catch (const nlohmann::json::exception&) {
         logLine("[IPC] Invalid mobuState");
       }
@@ -980,7 +1002,6 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
     const MobuCameraPose mobu = convertUePoseToMobu(pkt->matrix);
     IpcPosePacket ipcPose;
     ipcPose.flags = kHasControl;
-    ipcPose.seq = ++poseSeq_;
     ipcPose.timestampSec = pkt->timestampSec;
     for (size_t row = 0; row < 4; ++row) {
       std::ranges::copy(pkt->matrix.m[row], ipcPose.ueMatrixRowMajor.begin() + row * 4);
@@ -991,15 +1012,16 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       if (hudRenderer_) {
         if (touchOwner_ && *touchOwner_ != session->playerId) {
           hudRenderer_->cancelAllTouches();
-          hudBridge_.resetInput();
+          resetInputLocked();
           touchOwner_.reset();
         }
         hudBridge_.applyPose(ipcPose, mobu);
         ++hudPoseCount_;
         lastHudPose_ = std::chrono::steady_clock::now();
       }
+      ipcPose.seq = ++poseSeq_;
+      poseSender_.send(ipcPose);
     }
-    poseSender_.send(ipcPose);
 
     const double nowSec = std::chrono::duration<double>(
                               std::chrono::steady_clock::now().time_since_epoch())
@@ -1083,7 +1105,7 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       const auto holder = sessionState_.transformHolder();
       if (hudRenderer_ && holder == session->playerId && touchOwner_ && touchOwner_ != holder) {
         hudRenderer_->cancelAllTouches();
-        hudBridge_.resetInput();
+        resetInputLocked();
         touchOwner_.reset();
       }
       if (hudRenderer_ && (!holder || holder == session->playerId) &&
@@ -1251,12 +1273,44 @@ void GatewayServer::videoPumpLoop() {
   std::string_view lastSource;
   bool dxgiUnavailable = false;
   bool encoderReady = true;
-  auto lastHudUpdate = startTime;
+  auto nextControlTick = startTime;
+  auto nextHudPatch = startTime;
   auto rateStart = startTime;
   uint32_t deliveredFrames = 0;
   double streamFps = 0, poseHz = 0;
 
   while (running_.load(std::memory_order_acquire)) {
+    const auto tick = clock::now();
+    if (tick >= nextControlTick) {
+      constexpr auto interval = std::chrono::microseconds(1'000'000 / 60);
+      nextControlTick += interval;
+      if (nextControlTick <= tick) {
+        nextControlTick = tick + interval;
+      }
+      std::lock_guard lock(hudMutex_);
+      if (hudRenderer_) {
+        if (hudBridge_.hasActiveJoystick() && tick - lastHudPose_ > std::chrono::milliseconds(20)) {
+          sendJoystickPoseLocked();
+        }
+        if (tick >= nextHudPatch) {
+          const double seconds = std::chrono::duration<double>(tick - rateStart).count();
+          if (seconds >= 0.5) {
+            streamFps = deliveredFrames / seconds;
+            poseHz = hudPoseCount_ / seconds;
+            deliveredFrames = hudPoseCount_ = 0;
+            rateStart = tick;
+          }
+          const bool tracking = tick - lastHudPose_ < std::chrono::seconds(1);
+          hudBridge_.updateRates(streamFps, tracking ? poseHz : 0, sessionState_.transformHolder().has_value(), tracking);
+          flushHudPatchLocked();
+          nextHudPatch = tick + std::chrono::milliseconds(33);
+        }
+      }
+    }
+    if (tick < nextFrameTime) {
+      std::this_thread::sleep_until(std::min(nextControlTick, nextFrameTime));
+      continue;
+    }
     std::optional<ResolutionCommand> resizeReq;
     {
       std::lock_guard lock(resizeMutex_);
@@ -1301,26 +1355,12 @@ void GatewayServer::videoPumpLoop() {
     const uint32_t width = live ? clampEvenDimension(live->width) : patternSource_.width();
     const uint32_t height = live ? clampEvenDimension(live->height) : patternSource_.height();
     if (hudRenderer_) {
-      const auto now = clock::now();
       std::lock_guard lock(hudMutex_);
       if (width != hudWidth_ || height != hudHeight_) {
         hudWidth_ = width;
         hudHeight_ = height;
         hudRenderer_->resize(width,height);
         hudRenderer_->postHostMessageJson(HudBridge::viewport(width,height).dump());
-      }
-      if (now - lastHudUpdate >= std::chrono::milliseconds(50)) {
-        const double seconds = std::chrono::duration<double>(now - rateStart).count();
-        if (seconds >= 0.5) {
-          streamFps = deliveredFrames / seconds;
-          poseHz = hudPoseCount_ / seconds;
-          deliveredFrames = hudPoseCount_ = 0;
-          rateStart = now;
-        }
-        const bool tracking = now - lastHudPose_ < std::chrono::seconds(1);
-        hudBridge_.updateRates(streamFps, tracking ? poseHz : 0, sessionState_.transformHolder().has_value(), tracking);
-        flushHudPatchLocked();
-        lastHudUpdate = now;
       }
     }
     if (!encoderReady || encoder_.width() != width || encoder_.height() != height) {
@@ -1395,7 +1435,7 @@ void GatewayServer::videoPumpLoop() {
     nextFrameTime += frameInterval;
     const auto now = clock::now();
     if (nextFrameTime > now) {
-      std::this_thread::sleep_until(nextFrameTime);
+      std::this_thread::sleep_until(std::min(nextControlTick, nextFrameTime));
     } else if (now - nextFrameTime > frameInterval * 4) {
       nextFrameTime = now;
     }

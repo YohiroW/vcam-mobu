@@ -35,6 +35,7 @@ int main() try {
   vcam::ipc::MobuState mobu;
   mobu.connected = true;
   mobu.takeName = "Take 01";
+  mobu.takes = {{"Take 01", 0, 150}};
   mobu.stopFrame = 150;
   mobu.focalLengthMm = 50;
   mobu.filmWidthMm = 36;
@@ -55,24 +56,50 @@ int main() try {
   Json stick{{"type", "joystickInput"},     {"move", {0.5, 1, -1}}, {"look", {0, -0.5}},
              {"flightMode", "localFlight"}, {"moveSpeed", 2},       {"lookSpeed", 3}};
   require(HudBridge::validCommand(stick), "Accept joystick command");
-  bridge.applyCommand(stick);
+  ipc = bridge.applyCommand(stick);
+  require(ipc && (*ipc)["type"] == "setJoystickConfig" && (*ipc)["localFlight"] &&
+              (*ipc)["moveSpeed"] == 2 && (*ipc)["lookSpeed"] == 3 && bridge.hasActiveJoystick(),
+          "Connected joystick config routed once");
+  require(!bridge.applyCommand(stick), "Stick movement with unchanged config stays on UDP");
   bridge.queueZeroPulse();
   vcam::IpcPosePacket pose;
+  bridge.applyJoystickOnlyPose(pose);
+  constexpr std::array<float, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  require(pose.mobuOpticalColMajor == identity && pose.ueMatrixRowMajor == identity,
+          "Joystick before first tracking frame supplies identity matrices");
+  pose.flags = 0;
+  pose.mobuOpticalColMajor[12] = 140;
+  bridge.queueZeroPulse();
   bridge.applyPose(pose, {});
-  require(pose.flags == (vcam::kHold | vcam::kKillRoll | vcam::kZeroOutPulse) && pose.axisScale[0] == 2 &&
-              pose.posCutoff == 1.25 && pose.joystickLook[1] == -0.5 && pose.joystickMove[2] == -1,
-          "Map modifiers and sticks to pose");
+  require(pose.flags == (vcam::kLocalFlight | vcam::kZeroOutPulse) && pose.axisScale == std::array{1.f, 1.f, 1.f} &&
+              pose.posCutoff == 0 && pose.rotCutoff == 0 && pose.joystickLook[1] == -0.5 && pose.joystickMove[2] == -1,
+          "Connected TCP owns modifiers; sticks and fallback zero remain on UDP");
+  bridge.applyJoystickOnlyPose(pose);
+  require(pose.flags == (vcam::kHasControl | vcam::kLocalFlight) && pose.timestampSec == vcam::kJoystickOnlyTimestamp &&
+              pose.joystickMove[2] == -1 && pose.mobuOpticalColMajor[12] == 140,
+          "Synthetic control packet repeats last tracking matrix");
   bridge.resetInput();
   pose = {};
   bridge.applyPose(pose, {});
-  require(!(pose.flags & vcam::kZeroOutPulse) && pose.joystickMove[2] == 0 && pose.joystickLook[1] == 0,
+  require(!bridge.hasActiveJoystick() && !(pose.flags & vcam::kZeroOutPulse) && pose.joystickMove[2] == 0 && pose.joystickLook[1] == 0,
           "Disconnect neutralizes sticks and recenter edge");
   ipc = bridge.applyCommand(
       {{"type", "transport"}, {"action", "goto_frame"}, {"frame", -25}, {"overrideTake", "Take 01"}});
   require(ipc && (*ipc)["frame"] == -25 && (*ipc)["overrideTake"] == "Take 01", "Transport IPC mapping");
 
-  bridge.applyCommand({{"type", "takeAction"}, {"action", "create"}, {"name", "New Take"}});
-  bridge.applyCommand({{"type", "bookmarkAction"}, {"action", "save"}, {"name", "Before"}});
+  const Json createTake{{"type", "takeAction"}, {"action", "create"}, {"name", "New Take"}};
+  const Json saveMark{{"type", "bookmarkAction"}, {"action", "save"}, {"name", "Before"}};
+  ipc = bridge.applyCommand(createTake);
+  require(ipc && *ipc == createTake, "Connected take command goes to MotionBuilder");
+  ipc = bridge.applyCommand(saveMark);
+  require(ipc && (*ipc)["type"] == "bookmarkAction" && (*ipc)["name"] == "Before" &&
+              bridge.snapshot()["state"]["bookmarks"].empty(), "Bookmark waits for evaluated MotionBuilder state");
+  bridge.setConnected(false);
+  pose = {};
+  bridge.applyPose(pose, {});
+  require(pose.flags == (vcam::kHold | vcam::kKillRoll | vcam::kLocalFlight) &&
+              pose.axisScale == std::array{2.f, 3.f, 4.f} && pose.posCutoff == 1.25, "UDP-only modifier fallback");
+  require(!bridge.applyCommand(createTake) && !bridge.applyCommand(saveMark), "Standalone commands run locally");
   bridge.applyCommand({{"type", "setCameraParams"}, {"focalLengthMm", 80}});
   bridge.applyCommand({{"type", "bookmarkAction"}, {"action", "recall"}, {"id", "bm-1"}});
   auto state = bridge.snapshot()["state"];
@@ -84,6 +111,57 @@ int main() try {
   require(patch["bookmarks"].empty() && patch.contains("activeBookmarkId") &&
               patch["activeBookmarkId"].is_null(),
           "Explicit selection clear");
+
+  mobu.cameraName = "Bound VCam";
+  mobu.filmHeightMm = 24;
+  mobu.focusDistance = 120;
+  mobu.aperture = 8;
+  mobu.axisScale = {3, 2, 1};
+  mobu.posCutoff = 0.5f;
+  mobu.rotCutoff = 1.25f;
+  mobu.killRoll = true;
+  mobu.localFlight = true;
+  mobu.lookSpeed = 2;
+  mobu.moveSpeed = 4;
+  mobu.isLooping = true;
+  mobu.positionCm = {20, 10, -15};
+  mobu.panDeg = 30;
+  mobu.tiltDeg = -10;
+  mobu.rollDeg = 5;
+  mobu.takes.push_back({"Pickup", -20, 65});
+  mobu.bookmarks = {{"bm-7", 7, "Medium", 65}};
+  mobu.activeBookmarkId = "bm-7";
+  bridge.receiveMobuState(mobu);
+  bridge.applyPose(pose, {});
+  state = bridge.snapshot()["state"];
+  require(state["camera"]["filmbackName"] == "Full Frame" && state["camera"]["focusDistanceCm"] == 120 &&
+              state["camera"]["aperture"] == 8, "Evaluated lens and filmback");
+  require(state["modifiers"] == Json{{"axisScale", {3, 2, 1}}, {"posCutoff", 0.5}, {"rotCutoff", 1.25},
+              {"killRoll", true}, {"hold", false}, {"holdLocked", false}} &&
+              bridge.takePatch()["patch"]["modifiers"]["holdLocked"] == false, "Artist edits and clutch release");
+  require(state["joysticks"]["flightMode"] == "localFlight" && state["joysticks"]["moveSpeed"] == 4 &&
+              state["joysticks"]["lookSpeed"] == 2 && state["transport"]["isLooping"], "Joystick config and loop");
+  require(state["pose"] == Json{{"positionCm", {20, 10, -15}}, {"panDeg", 30}, {"tiltDeg", -10}, {"rollDeg", 5}},
+          "Raw phone pose cannot overwrite a bound camera report");
+  require(state["takes"] == Json(mobu.takes) && state["bookmarks"] == Json::array({
+              {{"id", "bm-7"}, {"index", 7}, {"name", "Medium"}, {"focalLengthMm", 65}}}) &&
+              state["activeBookmarkId"] == "bm-7", "Complete DCC collections");
+  bridge.setConnected(false);
+  bridge.applyCommand({{"type", "bookmarkAction"}, {"action", "recall"}, {"id", "bm-7"}});
+  require(bridge.snapshot()["state"]["camera"]["focalLengthMm"] == 65, "Offline recall of last DCC bookmark");
+  mobu.bookmarks.clear();
+  mobu.activeBookmarkId.clear();
+  mobu.filmHeightMm = 17;
+  bridge.receiveMobuState(mobu);
+  patch = bridge.takePatch()["patch"];
+  require(patch.contains("activeBookmarkId") && patch["activeBookmarkId"].is_null() && patch["bookmarks"].empty() &&
+              patch["camera"]["filmbackName"] == "Custom", "DCC clears selection and reports custom filmback");
+  bridge.receiveMobuState(mobu, false);
+  vcam::MobuCameraPose raw;
+  raw.positionCm = {9, 8, 7};
+  bridge.applyPose(pose, raw);
+  require(bridge.snapshot()["state"]["pose"]["positionCm"] == raw.positionCm,
+          "Legacy DCC with a bound camera and no evaluated pose retains phone preview");
   return 0;
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';

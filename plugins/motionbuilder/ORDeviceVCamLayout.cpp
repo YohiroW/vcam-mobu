@@ -305,6 +305,7 @@ void ORDeviceVCamLayout::onControl(HISender sender, HKEvent) {
   } else if (source == reset_.GetHIObject()) {
     device_->resetModifiers();
   }
+  device_->notifyStateChanged();
   refreshing_ = false;
   nextRefresh_ = {};
   refresh(nullptr, nullptr);

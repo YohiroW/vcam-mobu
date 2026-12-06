@@ -53,6 +53,19 @@ double fieldOfView(const Json& camera) {
          180 / std::numbers::pi;
 }
 
+const char* filmbackName(double width, double height) {
+  struct Sensor { double width, height; const char* name; };
+  constexpr Sensor sensors[] = {{24, 13.5, "16:9 Digital"}, {36, 24, "Full Frame"},
+      {24.89, 18.66, "Super 35"}, {36.7, 25.54, "ARRI Alexa LF"},
+      {40.96, 21.6, "RED V-Raptor VV"}, {10.26, 7.49, "16mm"}};
+  for (const auto& sensor : sensors) {
+    if (std::abs(sensor.width - width) < 0.01 && std::abs(sensor.height - height) < 0.01) {
+      return sensor.name;
+    }
+  }
+  return "Custom";
+}
+
 } // namespace
 
 HudBridge::HudBridge() {
@@ -70,7 +83,7 @@ HudBridge::HudBridge() {
              {{"focalLengthMm", 35},
               {"filmWidthMm", 24},
               {"filmHeightMm", 13.5},
-              {"filmbackName", "Digital"},
+              {"filmbackName", "16:9 Digital"},
               {"focusDistanceCm", 250},
               {"aperture", 2.8}}},
             {"pose", {{"panDeg", 0}, {"tiltDeg", 0}, {"rollDeg", 0}, {"positionCm", {0, 0, 0}}}},
@@ -223,13 +236,14 @@ HudBridge::Json HudBridge::takePatch() {
 
 std::optional<HudBridge::Json> HudBridge::applyCommand(const Json& cmd) {
   const auto& type = cmd.at("type");
+  const bool connected = state_["connection"]["dccConnected"];
   if (type == "setCameraParams") {
     auto camera = state_["camera"];
     camera.update(cmd);
     camera.erase("type");
     camera["fovDeg"] = fieldOfView(camera);
     if (cmd.contains("filmWidthMm") || cmd.contains("filmHeightMm")) {
-      camera["filmbackName"] = "Custom";
+      camera["filmbackName"] = filmbackName(camera["filmWidthMm"], camera["filmHeightMm"]);
     }
     patch({{"camera", camera}});
     return makeIpcJson(ipc::SetCameraParams{camera["focalLengthMm"], camera["filmWidthMm"],
@@ -253,16 +267,31 @@ std::optional<HudBridge::Json> HudBridge::applyCommand(const Json& cmd) {
   if (type == "joystickInput") {
     move_ = cmd["move"].get<decltype(move_)>();
     look_ = cmd["look"].get<decltype(look_)>();
-    patch({{"joysticks",
-            {{"flightMode", cmd["flightMode"]},
-             {"moveSpeed", cmd["moveSpeed"]},
-             {"lookSpeed", cmd["lookSpeed"]}}}});
+    const auto& sticks = state_["joysticks"];
+    const bool changed = sticks["flightMode"] != cmd["flightMode"] ||
+        sticks["moveSpeed"].get<float>() != cmd["moveSpeed"].get<float>() ||
+        sticks["lookSpeed"].get<float>() != cmd["lookSpeed"].get<float>();
+    if (changed) {
+      patch({{"joysticks", {{"flightMode", cmd["flightMode"]}, {"moveSpeed", cmd["moveSpeed"]},
+                            {"lookSpeed", cmd["lookSpeed"]}}}});
+      if (connected) {
+        return makeIpcJson(ipc::SetJoystickConfig{cmd["flightMode"] == "localFlight",
+                                                   cmd["moveSpeed"], cmd["lookSpeed"]});
+      }
+    }
   } else if (type == "transport") {
     return makeIpcJson(ipc::Transport{cmd["action"], cmd.value("frame", int64_t{}),
                                       cmd.value("overrideTake", std::string{})});
   } else if (type == "takeAction") {
+    if (connected) {
+      return makeIpcJson(ipc::TakeAction{cmd["action"], cmd["name"]});
+    }
     takeAction(cmd);
   } else if (type == "bookmarkAction") {
+    if (connected) {
+      return makeIpcJson(ipc::BookmarkAction{cmd["action"], cmd.value("id", ""), cmd.value("name", ""),
+                                              cmd.value("delta", 0)});
+    }
     bookmarkAction(cmd);
   }
   return {};
@@ -331,22 +360,41 @@ void HudBridge::bookmarkAction(const Json& cmd) {
   }
 }
 
-void HudBridge::receiveMobuState(const ipc::MobuState& m) {
+void HudBridge::receiveMobuState(const ipc::MobuState& m, bool hasCameraPose) {
   Json camera = state_["camera"];
   for (auto [key, value] : {std::pair{"focalLengthMm", m.focalLengthMm},
                             {"filmWidthMm", m.filmWidthMm},
-                            {"filmHeightMm", m.filmHeightMm}}) {
+                            {"filmHeightMm", m.filmHeightMm},
+                            {"focusDistanceCm", m.focusDistance}, {"aperture", m.aperture}}) {
     if (std::isfinite(value) && value > 0) {
       camera[key] = value;
     }
   }
   camera["fovDeg"] = m.fovDeg > 0 && m.fovDeg <= 180 ? m.fovDeg : fieldOfView(camera);
+  camera["filmbackName"] = filmbackName(camera["filmWidthMm"], camera["filmHeightMm"]);
   if (std::abs(double(m.currentFrame)) > maxFrame || std::abs(double(m.startFrame)) > maxFrame ||
       std::abs(double(m.stopFrame)) > maxFrame || m.stopFrame < m.startFrame || !std::isfinite(m.fps) ||
       m.fps < 0) {
     return;
   }
-  patch({{"camera", camera},
+  const bool releasedHold = state_["modifiers"]["hold"] && !m.hold;
+  hasEvaluatedPose_ = hasCameraPose && m.connected && !m.cameraName.empty();
+  if (hasCameraPose) {
+    patch({{"pose", {{"panDeg", m.panDeg}, {"tiltDeg", m.tiltDeg}, {"rollDeg", m.rollDeg},
+                      {"positionCm", m.positionCm}}}});
+  }
+  bookmarkValues_.clear();
+  reportedBookmarks_ = m.bookmarks;
+  Json bookmarks = Json::array();
+  for (const auto& b : m.bookmarks) {
+    bookmarks.push_back({{"id", b.id}, {"index", b.index}, {"name", b.name}, {"focalLengthMm", b.focalLengthMm}});
+  }
+  patch({{"camera", camera}, {"takes", m.takes}, {"bookmarks", bookmarks},
+         {"activeBookmarkId", m.activeBookmarkId.empty() ? Json(nullptr) : Json(m.activeBookmarkId)},
+         {"modifiers", {{"axisScale", m.axisScale}, {"posCutoff", m.posCutoff}, {"rotCutoff", m.rotCutoff},
+                        {"killRoll", m.killRoll}, {"hold", m.hold}}},
+         {"joysticks", {{"flightMode", m.localFlight ? "localFlight" : "planar"},
+                        {"moveSpeed", m.moveSpeed}, {"lookSpeed", m.lookSpeed}}},
          {"connection",
           {{"dccConnected", m.connected},
            {"cameraName", m.cameraName},
@@ -356,37 +404,72 @@ void HudBridge::receiveMobuState(const ipc::MobuState& m) {
          {"transport",
           {{"isPlaying", m.isPlaying},
            {"isRecording", m.isRecording},
+           {"isLooping", m.isLooping},
            {"currentFrame", m.currentFrame},
            {"startFrame", m.startFrame},
            {"stopFrame", m.stopFrame},
            {"fps", m.fps},
            {"timecode", m.timecode},
            {"takeName", m.takeName}}}});
-  if (!m.takeName.empty()) {
-    auto takes = state_["takes"];
-    Json take{{"name", m.takeName}, {"startFrame", m.startFrame}, {"stopFrame", m.stopFrame}};
-    auto it = std::ranges::find_if(takes, [&](const Json& t) { return t["name"] == m.takeName; });
-    if (it == takes.end()) {
-      takes.push_back(take);
-    } else {
-      *it = take;
-    }
-    patch({{"takes", takes}});
+  if (releasedHold) {
+    // The latch lives in the HUD. Explicitly release it even if our cached value is already false.
+    state_["modifiers"]["holdLocked"] = dirty_["modifiers"]["holdLocked"] = false;
   }
 }
 
-void HudBridge::setConnected(bool connected) { patch({{"connection", {{"dccConnected", connected}}}}); }
-
-void HudBridge::applyPose(IpcPosePacket& packet, const MobuCameraPose& pose) {
-  const auto& m = state_["modifiers"];
-  packet.axisScale = m["axisScale"].get<decltype(packet.axisScale)>();
-  packet.posCutoff = m["posCutoff"];
-  packet.rotCutoff = m["rotCutoff"];
-  if (m["hold"]) {
-    packet.flags |= kHold;
+void HudBridge::setConnected(bool connected) {
+  if (!connected && state_["connection"]["dccConnected"] == true) {
+    // Keep the last scene usable in standalone preview, including recall of its bookmarks.
+    for (const auto& b : reportedBookmarks_) {
+      bookmarkSequence_ = std::max(bookmarkSequence_, b.index);
+      Json camera{{"focalLengthMm", b.focalLengthMm}, {"filmWidthMm", b.filmWidthMm},
+                  {"filmHeightMm", b.filmHeightMm}, {"aperture", b.aperture}, {"focusDistanceCm", b.focusDistance},
+                  {"filmbackName", filmbackName(b.filmWidthMm, b.filmHeightMm)}};
+      camera["fovDeg"] = fieldOfView(camera);
+      bookmarkValues_[b.id] = {{"camera", camera}, {"activeBookmarkId", b.id},
+          {"pose", {{"positionCm", b.positionCm}, {"panDeg", b.eulerDeg[0]},
+                    {"tiltDeg", b.eulerDeg[1]}, {"rollDeg", b.eulerDeg[2]}}}};
+    }
+    reportedBookmarks_.clear();
   }
-  if (m["killRoll"]) {
-    packet.flags |= kKillRoll;
+  patch({{"connection", {{"dccConnected", connected}}}});
+  if (!connected) {
+    hasEvaluatedPose_ = false;
+    patch({{"connection", {{"cameraName", ""}}}});
+  }
+}
+
+bool HudBridge::hasActiveJoystick() const noexcept {
+  return move_ != std::array<float, 3>{} || look_ != std::array<float, 2>{};
+}
+
+void HudBridge::applyJoystickOnlyPose(IpcPosePacket& packet) {
+  packet.ueMatrixRowMajor = lastUeMatrix_;
+  packet.mobuOpticalColMajor = lastOpticalMatrix_;
+  packet.timestampSec = kJoystickOnlyTimestamp;
+  packet.flags = kHasControl;
+  applyControls(packet);
+}
+
+void HudBridge::applyControls(IpcPosePacket& packet) {
+  const auto& m = state_["modifiers"];
+  packet.flags &= kHasControl;
+  if (state_["connection"]["dccConnected"]) {
+    packet.axisScale = {1, 1, 1};
+    packet.posCutoff = packet.rotCutoff = 0;
+  } else {
+    packet.axisScale = m["axisScale"].get<decltype(packet.axisScale)>();
+    packet.posCutoff = m["posCutoff"];
+    packet.rotCutoff = m["rotCutoff"];
+    if (m["hold"]) {
+      packet.flags |= kHold;
+    }
+    if (m["killRoll"]) {
+      packet.flags |= kKillRoll;
+    }
+  }
+  if (state_["joysticks"]["flightMode"] == "localFlight") {
+    packet.flags |= kLocalFlight;
   }
   if (pendingZero_) {
     packet.flags |= kZeroOutPulse;
@@ -394,6 +477,15 @@ void HudBridge::applyPose(IpcPosePacket& packet, const MobuCameraPose& pose) {
   }
   packet.joystickMove = move_;
   packet.joystickLook = look_;
+}
+
+void HudBridge::applyPose(IpcPosePacket& packet, const MobuCameraPose& pose) {
+  lastUeMatrix_ = packet.ueMatrixRowMajor;
+  lastOpticalMatrix_ = packet.mobuOpticalColMajor;
+  applyControls(packet);
+  if (hasEvaluatedPose_) {
+    return;
+  }
   if (std::ranges::all_of(pose.positionCm, [](float n) { return std::isfinite(n); }) &&
       std::ranges::all_of(pose.eulerDegXYZ, [](float n) { return std::isfinite(n); })) {
     patch({{"pose",

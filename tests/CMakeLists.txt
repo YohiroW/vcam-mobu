@@ -17,6 +17,7 @@ target_link_libraries(vcam_encoder_smoke_test PRIVATE vcam_core)
 add_test(NAME vcam_encoder_smoke_auto COMMAND vcam_encoder_smoke_test --encoder auto)
 
 add_executable(vcam_ipc_tests test_ipc_and_modifiers.cpp)
+target_include_directories(vcam_ipc_tests PRIVATE "${PROJECT_SOURCE_DIR}/plugins/motionbuilder")
 target_compile_options(vcam_ipc_tests PRIVATE /W4 /utf-8)
 target_link_libraries(vcam_ipc_tests PRIVATE vcam_ipc)
 add_test(NAME vcam_ipc_tests COMMAND vcam_ipc_tests)

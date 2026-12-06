@@ -1,5 +1,6 @@
 #include "vcam/camera_modifiers.hpp"
 #include "quaternion_math.hpp"
+#include <numbers>
 
 namespace vcam {
 namespace {
@@ -51,14 +52,77 @@ void CameraModifierChain::setHold(bool held) noexcept {
   held_ = held;
 }
 
+void CameraModifierChain::teleportTo(PositionCm targetPos, Quaternion targetOrientation) noexcept {
+  stageAnchor_ = targetPos;
+  rawPosition_ = rawAnchor_ = {};
+  rawOrientation_ = kIdentityQuat;
+  rotationOffset_ = detail::normalized(targetOrientation);
+  last_ = {targetPos, rotationOffset_, matrix(targetPos, rotationOffset_)};
+  hasOutput_ = teleportPending_ = true;
+  releasePending_ = zeroPending_ = false;
+  positionFilter_.reset();
+  rotationFilter_.reset();
+}
+
+PositionCm CameraModifierChain::stagePosition(PositionCm raw) const noexcept {
+  for (size_t i = 0; i < 3; ++i) {
+    raw[i] -= rawAnchor_[i];
+  }
+  auto position = detail::rotate(rotationOffset_, raw);
+  for (size_t i = 0; i < 3; ++i) {
+    position[i] = stageAnchor_[i] + params.axisScale[i] * position[i];
+  }
+  return position;
+}
+
+void CameraModifierChain::advanceJoystick(double dtSec) noexcept {
+  if (held_ || !(dtSec > 0)) {
+    return;
+  }
+  const auto q = hasOutput_ ? last_.orientation : rotationOffset_;
+  if (params.joystickLook != std::array<float, 2>{}) {
+    // Pivot at the current camera even when tracking has moved far from the raw origin.
+    stageAnchor_ = stagePosition(rawPosition_);
+    rawAnchor_ = rawPosition_;
+    const double halfAngle = 45.0 * std::numbers::pi / 360.0 *
+                             std::clamp(params.lookSpeed, 0.1, 5.0) * dtSec;
+    const double pitch = std::clamp(params.joystickLook[1], -1.f, 1.f) * halfAngle;
+    const auto yaw = yawRotation(-std::clamp(params.joystickLook[0], -1.f, 1.f) * 2 * halfAngle);
+    const Quaternion localPitch{std::sin(pitch), 0, 0, std::cos(pitch)};
+    const auto worldPitch = detail::product(detail::product(q, localPitch), detail::inverse(q));
+    rotationOffset_ = detail::normalized(detail::product(yaw, detail::product(worldPitch, rotationOffset_)));
+  }
+  if (params.joystickMove != std::array<float, 3>{}) {
+    const auto& move = params.joystickMove;
+    const auto basis = params.localFlight ? q : yawRotation(heading(q));
+    const auto direction = detail::rotate(basis, {std::clamp(move[0], -1.f, 1.f),
+        std::clamp(move[1], -1.f, 1.f), -std::clamp(move[2], -1.f, 1.f)});
+    const double distance = 150.0 * std::clamp(params.moveSpeed, 0.1, 5.0) * dtSec;
+    for (size_t i = 0; i < 3; ++i) {
+      stageAnchor_[i] += distance * direction[i];
+    }
+  }
+}
+
+ModifiedCameraPose CameraModifierChain::stepWithoutPose(double dtSec) noexcept {
+  if (held_ && hasOutput_) {
+    return last_;
+  }
+  if (!hasOutput_) {
+    teleportPending_ = true;
+  }
+  advanceJoystick(dtSec);
+  return evaluate(dtSec);
+}
+
 ModifiedCameraPose CameraModifierChain::apply(PositionCm position, Quaternion orientation,
                                              double dtSec) noexcept {
   if (held_ && hasOutput_) {
     return last_;
   }
   orientation = detail::normalized(orientation);
-  if (zeroPending_ || releasePending_) {
-    rawAnchor_ = position;
+  if (zeroPending_ || releasePending_ || teleportPending_) {
+    rawPosition_ = rawAnchor_ = position;
     if (zeroPending_) {
       stageAnchor_ = {};
       rotationOffset_ = yawRotation(-heading(orientation));
@@ -68,23 +132,22 @@ ModifiedCameraPose CameraModifierChain::apply(PositionCm position, Quaternion or
     }
     zeroPending_ = false;
     releasePending_ = false;
+    teleportPending_ = false;
     positionFilter_.reset();
     rotationFilter_.reset();
   }
 
-  PositionCm delta{};
-  for (size_t i = 0; i < 3; ++i) {
-    delta[i] = position[i] - rawAnchor_[i];
-  }
-  delta = detail::rotate(rotationOffset_, delta);
-  for (size_t i = 0; i < 3; ++i) {
-    position[i] = stageAnchor_[i] + params.axisScale[i] * delta[i];
-  }
+  advanceJoystick(dtSec);
+  rawPosition_ = position;
+  rawOrientation_ = orientation;
+  return evaluate(dtSec);
+}
 
+ModifiedCameraPose CameraModifierChain::evaluate(double dtSec) noexcept {
   positionFilter_.setParams(params.posMinCutoff, params.posBeta);
   rotationFilter_.setParams(params.rotMinCutoff, params.rotBeta);
-  last_.positionCm = positionFilter_.filter(position, dtSec);
-  auto rotation = rotationFilter_.filter(detail::product(rotationOffset_, orientation), dtSec);
+  last_.positionCm = positionFilter_.filter(stagePosition(rawPosition_), dtSec);
+  auto rotation = rotationFilter_.filter(detail::product(rotationOffset_, rawOrientation_), dtSec);
   if (params.killRoll) {
     rotation = detail::aligned(withoutRoll(rotation), rotation);
   }

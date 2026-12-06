@@ -1,7 +1,10 @@
 #include "ORDeviceVCam.h"
+#include "VCamPoseControls.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
+#include <numbers>
 
 using namespace vcam;
 
@@ -27,6 +30,90 @@ void setCameraResolution(FBCamera& camera, int width, int height) {
   camera.ResolutionWidth = width;
   camera.ResolutionHeight = height;
 }
+
+// Camera nodes use [forward, up, right]. The optical basis is [right, up, -forward].
+template<class Matrix>
+FBMatrix cameraNodeMatrix(const Matrix& optical, const PositionCm& position) {
+  FBMatrix node;
+  for (int i = 0; i < 3; ++i) {
+    node(0, i) = -optical[8 + i];
+    node(1, i) = optical[4 + i];
+    node(2, i) = optical[i];
+    node(3, i) = position[i];
+  }
+  return node;
+}
+
+constexpr char apertureProperty[] = "VCam Aperture";
+
+void readPose(FBMatrix& world, FBMatrix& rotation, ipc::BookmarkInfo& result) {
+  FBMatrix optical;
+  for (int i = 0; i < 3; ++i) {
+    optical(0, i) = rotation(2, i);
+    optical(1, i) = rotation(1, i);
+    optical(2, i) = -rotation(0, i);
+    result.positionCm[i] = world(3, i);
+  }
+  FBQuaternion q;
+  FBMatrixToQuaternion(q, optical);
+  result.orientationQuat = {q[0], q[1], q[2], q[3]};
+  const double horizontal = std::hypot(optical(2, 0), optical(2, 2));
+  const double pan = horizontal > 1e-8 ? std::atan2(optical(2, 0), optical(2, 2))
+                                       : std::atan2(-optical(0, 2), optical(0, 0));
+  const double roll = horizontal > 1e-8 ? std::atan2(optical(0, 1), optical(1, 1)) : 0.0;
+  constexpr double deg = 180.0 / std::numbers::pi;
+  result.eulerDeg = {pan * deg, std::atan2(-optical(2, 1), horizontal) * deg, roll * deg};
+}
+
+void readCamera(FBCamera& camera, ipc::BookmarkInfo& result) {
+  FBMatrix world, rotation;
+  camera.GetMatrix(world);
+  camera.GetMatrix(rotation, kModelRotation, true);
+  readPose(world, rotation, result);
+  result.focalLengthMm = camera.FocalLength;
+  result.filmWidthMm = camera.FilmSizeWidth * mmPerInch;
+  result.filmHeightMm = camera.FilmSizeHeight * mmPerInch;
+  result.focusDistance = camera.FocusSpecificDistance;
+  if (auto* aperture = camera.PropertyList.Find(apertureProperty);
+      aperture && aperture->GetPropertyType() == kFBPT_double) {
+    aperture->GetData(&result.aperture, sizeof(result.aperture));
+  }
+}
+
+void setLens(FBCamera& camera, const ipc::SetCameraParams& p) {
+  if (p.filmWidthMm > 0 && p.filmHeightMm > 0) {
+    camera.FilmBackType = kFBFilmBackCustom;
+    camera.FilmSizeWidth = p.filmWidthMm / mmPerInch;
+    camera.FilmSizeHeight = p.filmHeightMm / mmPerInch;
+  }
+  if (p.focalLengthMm > 0) {
+    camera.ApertureMode = kFBApertureFocalLength;
+    camera.FocalLength = p.focalLengthMm;
+  }
+  if (p.focusDistance > 0) {
+    camera.FocusDistanceSource = kFBFocusDistanceSpecificDistance;
+    camera.FocusSpecificDistance = p.focusDistance;
+  }
+  if (p.aperture > 0) {
+    auto* aperture = camera.PropertyList.Find(apertureProperty);
+    if (!aperture) {
+      aperture = camera.PropertyCreate(apertureProperty, kFBPT_double, ANIMATIONNODE_TYPE_NUMBER, false, true);
+    }
+    if (aperture && aperture->GetPropertyType() == kFBPT_double) {
+      double value = p.aperture;
+      aperture->SetData(&value);
+    }
+  }
+}
+
+FBTake* findTake(FBScene& scene, const std::string& name) {
+  for (int i = 0; i < scene.Takes.GetCount(); ++i) {
+    if (name == static_cast<const char*>(scene.Takes[i]->Name)) {
+      return scene.Takes[i];
+    }
+  }
+  return nullptr;
+}
 }
 
 int ORDeviceVCam::captureDimension(int value) {
@@ -51,6 +138,7 @@ bool ORDeviceVCam::FBCreate() {
   FBPropertyPublish(this, AxisScale, "Axis Scale", nullptr, nullptr);
   FBPropertyPublish(this, PositionCutoff, "Position Cutoff", nullptr, nullptr);
   FBPropertyPublish(this, RotationCutoff, "Rotation Cutoff", nullptr, nullptr);
+  FBPropertyPublish(this, BookmarksJson, "Bookmarks JSON", nullptr, nullptr);
   CaptureMode.SetMinMax(0, 2, true, true);
   Width.SetMinMax(320, 3840, true, true);
   Height.SetMinMax(320, 3840, true, true);
@@ -108,6 +196,7 @@ bool ORDeviceVCam::start() {
   }
   resetStream_ = true;
   active_ = true;
+  bookmarksLoaded_ = false;
   Status = "Waiting for gateway";
   updateInformation();
   return true;
@@ -120,6 +209,7 @@ void ORDeviceVCam::stop() {
   {
     std::lock_guard lock(sampleMutex_);
     clearPoseStream();
+    pendingTeleport_.reset();
   }
   {
     std::lock_guard lock(captureMutex_);
@@ -282,16 +372,29 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   }
   if (resetStream_.exchange(false)) {
     modifiers_ = {};
+    lastControls_ = {};
+    lastInput_ = lastSync_ = {};
     lastPoseTime_ = 0;
     hasSequence_ = zeroLevel_ = false;
     std::lock_guard lock(sampleMutex_);
     clearPoseStream();
   }
+  {
+    std::lock_guard lock(sampleMutex_);
+    if (pendingTeleport_) {
+      modifiers_.teleportTo(pendingTeleport_->positionCm, pendingTeleport_->orientationQuat);
+      pendingTeleport_.reset();
+    }
+  }
   if (zeroRequested_.exchange(false)) {
     modifiers_.triggerZeroOut();
   }
   std::optional<ModifiedCameraPose> latest;
-  uint64_t received = 0;
+  const auto now = Clock::now();
+  const double elapsed = lastSync_ == Clock::time_point{} ? 1.0 / 60 :
+      std::clamp(std::chrono::duration<double>(now - lastSync_).count(), 0.0, 0.1);
+  lastSync_ = now;
+  std::vector<IpcPosePacket> packets;
   // Drain a burst in order so release and zero-out edges survive dropped display frames.
   for (int n = 0; n < 256; ++n) {
     auto packet = poses_.tryReceive();
@@ -303,43 +406,70 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     }
     hasSequence_ = true;
     lastSequence_ = packet->seq;
-    ++received;
-    if (!(packet->flags & kHasControl)) {
+    packets.push_back(*packet);
+  }
+  const auto received = packets.size();
+  auto sticksActive = [&] {
+    return lastControls_.joystickMove != std::array<float, 3>{} ||
+           lastControls_.joystickLook != std::array<float, 2>{};
+  };
+  // Let a short dropout bridge evaluation ticks. A lost neutral packet must not fly indefinitely.
+  if (!received && (!(lastControls_.flags & kHasControl) || !sticksActive() ||
+      now - lastInput_ > std::chrono::milliseconds(250))) {
+    return;
+  }
+  CameraModifierParams device;
+  const auto scale = static_cast<FBVector3d>(AxisScale);
+  device.axisScale = {scale[0], scale[1], scale[2]};
+  device.killRoll = KillRoll;
+  device.posMinCutoff = PositionCutoff;
+  device.rotMinCutoff = RotationCutoff;
+  device.localFlight = localFlight_;
+  device.moveSpeed = moveSpeed_;
+  device.lookSpeed = lookSpeed_;
+  const bool tcpConnected = connected_;
+  const bool held = Hold;
+  for (const auto& packet : packets) {
+    lastControls_ = packet;
+    lastInput_ = now;
+    if (!(packet.flags & kHasControl)) {
       latest.reset();
       zeroLevel_ = false;
       continue;
     }
-    const auto scale = static_cast<FBVector3d>(AxisScale);
-    for (int i = 0; i < 3; ++i) {
-      modifiers_.params.axisScale[i] = scale[i] * packet->axisScale[i];
-    }
-    modifiers_.params.killRoll = KillRoll || (packet->flags & kKillRoll);
-    modifiers_.setHold(Hold || (packet->flags & kHold));
-    modifiers_.params.posMinCutoff = packet->posCutoff > 0 ? packet->posCutoff : static_cast<double>(PositionCutoff);
-    modifiers_.params.rotMinCutoff = packet->rotCutoff > 0 ? packet->rotCutoff : static_cast<double>(RotationCutoff);
-    const bool zero = (packet->flags & kZeroOutPulse) != 0;
+    applyDeviceControls(modifiers_, device, held, packet, tcpConnected);
+    const bool zero = (packet.flags & kZeroOutPulse) != 0;
     if (zero && !zeroLevel_) {
       modifiers_.triggerZeroOut();
     }
     zeroLevel_ = zero;
+    // Share the elapsed evaluation time across a burst. Extrapolated ticks already
+    // consumed their own intervals and must not be integrated again on packet arrival.
+    const double step = elapsed / received;
+    if (packet.timestampSec == kJoystickOnlyTimestamp) {
+      if (sticksActive()) {
+        latest = modifiers_.stepWithoutPose(step);
+      }
+      continue;
+    }
     FBMatrix optical;
-    const auto& m = packet->mobuOpticalColMajor;
+    const auto& m = packet.mobuOpticalColMajor;
     std::copy(m.begin(), m.end(), static_cast<double*>(optical));
     FBQuaternion q;
     FBMatrixToQuaternion(q, optical);
-    const double dt = packet->timestampSec - lastPoseTime_;
+    const double dt = packet.timestampSec - lastPoseTime_;
     latest = modifiers_.apply({m[12], m[13], m[14]}, {q[0], q[1], q[2], q[3]},
-                              dt > 0 && dt < 1 ? dt : 1.0 / 60);
-    lastPoseTime_ = packet->timestampSec;
+                              !sticksActive() && dt > 0 && dt < 1 ? dt : step);
+    lastPoseTime_ = packet.timestampSec;
     AckOneSampleReceived();
   }
   if (!received) {
-    return;
+    applyDeviceControls(modifiers_, device, held, lastControls_, tcpConnected);
+    latest = modifiers_.stepWithoutPose(elapsed);
   }
-  const auto now = Clock::now();
   {
     std::lock_guard lock(sampleMutex_);
-    if (!active_ || resetStream_) {
+    if (!active_ || resetStream_ || pendingTeleport_) {
       return;
     }
     poseStats_.packets += received;
@@ -348,7 +478,9 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
       rateStartPackets_ = poseStats_.packets;
       poseStats_.poseHz = 0;
     }
-    lastPacketTime_ = now;
+    if (received) {
+      lastPacketTime_ = now;
+    }
     const double seconds = std::chrono::duration<double>(now - rateStart_).count();
     if (seconds >= 0.5) {
       poseStats_.poseHz = (poseStats_.packets - rateStartPackets_) / seconds;
@@ -356,21 +488,16 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
       rateStartPackets_ = poseStats_.packets;
     }
     if (!latest) {
-      sample_.valid = poseStats_.valid = false;
-      pendingCamera_ = nullptr;
+      if (!(lastControls_.flags & kHasControl)) {
+        sample_.valid = poseStats_.valid = false;
+        pendingCamera_ = nullptr;
+      }
       return;
     }
   }
   // FBMatrix's contiguous columns match OpenGL. An unconstrained camera model's
   // local +X looks forward: [right, up, -forward, pos] -> [forward, up, right, pos].
-  FBMatrix node;
-  const auto& optical = latest->opticalColMajor;
-  for (int i = 0; i < 3; ++i) {
-    node(0, i) = -optical[8 + i];
-    node(1, i) = optical[4 + i];
-    node(2, i) = optical[i];
-    node(3, i) = optical[12 + i];
-  }
+  FBMatrix node = cameraNodeMatrix(latest->opticalColMajor, latest->positionCm);
   auto* target = camera();
   FBMatrix local = node;
   FBVector3d r;
@@ -391,7 +518,7 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     // The free SDK function returns angles in rotation order, while the UI labels use X/Y/Z.
     std::swap(r[1], r[2]);
   }
-  const Sample pose{{local(3, 0), local(3, 1), local(3, 2)}, {r[0], r[1], r[2]}, lastSequence_, true};
+  const Sample pose{{local(3, 0), local(3, 1), local(3, 2)}, {r[0], r[1], r[2]}, ++sampleSequence_, true};
   const bool live = Live;
   FBTake* take = nullptr;
   FBTime time;
@@ -400,7 +527,7 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     time = system_.LocalTime;
   }
   std::lock_guard lock(sampleMutex_);
-  if (!active_ || resetStream_) {
+  if (!active_ || resetStream_ || pendingTeleport_) {
     return;
   }
   poseStats_.translationCm = pose.translation;
@@ -503,6 +630,10 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
     updateInformation();
     return;
   }
+  if (!bookmarksLoaded_) {
+    loadBookmarks();
+    bookmarksLoaded_ = true;
+  }
   std::deque<Event> events;
   {
     std::lock_guard lock(queueMutex_);
@@ -534,12 +665,7 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
       stateDirty_ = true;
     }
   }
-  const auto now = std::chrono::steady_clock::now();
-  if (now >= nextReport_ || stateDirty_) {
-    reportState();
-    stateDirty_ = false;
-    nextReport_ = now + std::chrono::seconds(1);
-  }
+  statePublisher_.poll(client_, Clock::now(), std::exchange(stateDirty_, false), [this] { return readState(); });
 }
 
 void ORDeviceVCam::updateInformation() {
@@ -573,19 +699,7 @@ void ORDeviceVCam::handle(const nlohmann::json& j) {
   } else if (type == ipc::SetCameraParams::type) {
     const auto p = j.get<ipc::SetCameraParams>();
     if (auto* target = camera()) {
-      if (p.filmWidthMm > 0 && p.filmHeightMm > 0) {
-        target->FilmBackType = kFBFilmBackCustom;
-        target->FilmSizeWidth = p.filmWidthMm / mmPerInch;
-        target->FilmSizeHeight = p.filmHeightMm / mmPerInch;
-      }
-      if (p.focalLengthMm > 0) {
-        target->ApertureMode = kFBApertureFocalLength;
-        target->FocalLength = p.focalLengthMm;
-      }
-      if (p.focusDistance > 0) {
-        target->FocusDistanceSource = kFBFocusDistanceSpecificDistance;
-        target->FocusSpecificDistance = p.focusDistance;
-      }
+      setLens(*target, p);
     }
   } else if (type == ipc::SetModifiers::type) {
     const auto p = j.get<ipc::SetModifiers>();
@@ -599,6 +713,12 @@ void ORDeviceVCam::handle(const nlohmann::json& j) {
     }
   } else if (type == ipc::Transport::type) {
     transport(j.get<ipc::Transport>());
+  } else if (type == ipc::SetJoystickConfig::type) {
+    handleJoystickConfig(j.get<ipc::SetJoystickConfig>());
+  } else if (type == ipc::TakeAction::type) {
+    handleTakeAction(j.get<ipc::TakeAction>());
+  } else if (type == ipc::BookmarkAction::type) {
+    handleBookmarkAction(j.get<ipc::BookmarkAction>());
   } else if (type != ipc::RequestState::type) {
     return;
   }
@@ -610,14 +730,7 @@ void ORDeviceVCam::transport(const ipc::Transport& command) {
   if (action == "record") {
     bool overrideTake = !command.overrideTake.empty();
     if (overrideTake) {
-      auto& takes = system_.Scene->Takes;
-      FBTake* selected = nullptr;
-      for (int i = 0; i < takes.GetCount(); ++i) {
-        if (command.overrideTake == static_cast<const char*>(takes[i]->Name)) {
-          selected = takes[i];
-          break;
-        }
-      }
+      auto* selected = findTake(*system_.Scene, command.overrideTake);
       if (!selected) {
         Status = "Requested take does not exist";
         return;
@@ -633,6 +746,14 @@ void ORDeviceVCam::transport(const ipc::Transport& command) {
     player_.Stop();
   } else if (action == "goto_start") {
     player_.GotoStart();
+  } else if (action == "goto_end") {
+    player_.GotoEnd();
+  } else if (action == "step_back") {
+    player_.StepBackward();
+  } else if (action == "step_forward") {
+    player_.StepForward();
+  } else if (action == "toggle_loop") {
+    player_.LoopMode = player_.LoopMode == kFBTransportNoLoop ? kFBTransportLoopCurrentTake : kFBTransportNoLoop;
   } else if (action == "goto_frame") {
     FBTime t;
     t.SetFrame(command.frame, player_.GetTransportFps());
@@ -640,14 +761,132 @@ void ORDeviceVCam::transport(const ipc::Transport& command) {
   }
 }
 
-void ORDeviceVCam::reportState() {
+void ORDeviceVCam::handleJoystickConfig(const ipc::SetJoystickConfig& command) {
+  localFlight_ = command.localFlight;
+  moveSpeed_ = std::clamp(command.moveSpeed, 0.1f, 5.0f);
+  lookSpeed_ = std::clamp(command.lookSpeed, 0.1f, 5.0f);
+}
+
+void ORDeviceVCam::handleTakeAction(const ipc::TakeAction& command) {
+  if (command.name.empty() || (command.action != "select" && command.action != "create")) {
+    return;
+  }
+  auto* take = findTake(*system_.Scene, command.name);
+  if (!take && command.action == "create") {
+    FBTake* current = system_.CurrentTake;
+    take = new FBTake(command.name.c_str());
+    if (current) {
+      take->LocalTimeSpan = static_cast<FBTimeSpan>(current->LocalTimeSpan);
+    }
+    system_.Scene->Takes.Add(take);
+  }
+  if (take) {
+    system_.CurrentTake = take;
+  }
+}
+
+void ORDeviceVCam::loadBookmarks() {
+  bookmarks_.clear();
+  activeBookmarkId_.clear();
+  nextBookmarkIndex_ = 1;
+  const char* saved = BookmarksJson;
+  if (!saved || !*saved) {
+    return;
+  }
+  try {
+    const auto json = nlohmann::json::parse(saved);
+    bookmarks_ = json.at("bookmarks").get<decltype(bookmarks_)>();
+    activeBookmarkId_ = json.value("activeBookmarkId", "");
+    nextBookmarkIndex_ = json.value("nextBookmarkIndex", uint64_t{1});
+    for (const auto& b : bookmarks_) {
+      nextBookmarkIndex_ = std::max(nextBookmarkIndex_, b.index + 1);
+    }
+  } catch (const nlohmann::json::exception&) {
+    Status = "Invalid saved bookmarks";
+  }
+}
+
+void ORDeviceVCam::storeBookmarks() {
+  const nlohmann::json saved{{"bookmarks", bookmarks_}, {"activeBookmarkId", activeBookmarkId_},
+                             {"nextBookmarkIndex", nextBookmarkIndex_}};
+  BookmarksJson = saved.dump().c_str();
+}
+
+void ORDeviceVCam::handleBookmarkAction(const ipc::BookmarkAction& command) {
+  auto* target = camera();
+  if (command.action == "save") {
+    ipc::BookmarkInfo b;
+    if (target) {
+      readCamera(*target, b);
+    } else {
+      std::lock_guard lock(sampleMutex_);
+      if (sample_.valid) {
+        readPose(pendingMatrix_, pendingMatrix_, b);
+      }
+    }
+    b.index = nextBookmarkIndex_++;
+    b.id = std::format("bm-{}", b.index);
+    b.name = command.name.empty() ? std::format("Bookmark {}", b.index) : command.name;
+    activeBookmarkId_ = b.id;
+    bookmarks_.push_back(std::move(b));
+    storeBookmarks();
+    return;
+  }
+  if (bookmarks_.empty()) {
+    return;
+  }
+  const bool step = command.action == "step";
+  auto it = std::ranges::find(bookmarks_, step ? activeBookmarkId_ : command.id, &ipc::BookmarkInfo::id);
+  if (step && (command.delta == 1 || command.delta == -1)) {
+    const auto count = bookmarks_.end() - bookmarks_.begin();
+    const auto base = it == bookmarks_.end() ? (command.delta > 0 ? -1 : 0) : it - bookmarks_.begin();
+    it = bookmarks_.begin() + (base + command.delta + count) % count;
+  } else if (it == bookmarks_.end() || step) {
+    return;
+  }
+  if (command.action == "delete") {
+    if (it->id == activeBookmarkId_) {
+      activeBookmarkId_.clear();
+    }
+    bookmarks_.erase(it);
+  } else if (command.action == "recall" || step) {
+    {
+      std::lock_guard lock(sampleMutex_);
+      pendingTeleport_ = *it;
+      pendingCamera_ = nullptr;
+      sample_.valid = false;
+    }
+    if (target) {
+      setLens(*target, {it->focalLengthMm, it->filmWidthMm, it->filmHeightMm, it->focusDistance, it->aperture});
+      const auto& q = it->orientationQuat;
+      FBMatrix optical;
+      FBQuaternionToMatrix(optical, FBQuaternion(q[0], q[1], q[2], q[3]));
+      auto node = cameraNodeMatrix(static_cast<const double*>(optical), it->positionCm);
+      target->SetMatrix(node, kModelTransformation, true);
+    }
+    activeBookmarkId_ = it->id;
+  } else {
+    return;
+  }
+  storeBookmarks();
+}
+
+ipc::MobuState ORDeviceVCam::readState() {
   ipc::MobuState state;
   state.connected = connected_;
   if (auto* target = camera()) {
+    ipc::BookmarkInfo live;
+    readCamera(*target, live);
     state.cameraName = static_cast<const char*>(target->LongName);
-    state.focalLengthMm = target->FocalLength;
-    state.filmWidthMm = target->FilmSizeWidth * mmPerInch;
-    state.filmHeightMm = target->FilmSizeHeight * mmPerInch;
+    state.focalLengthMm = live.focalLengthMm;
+    state.filmWidthMm = live.filmWidthMm;
+    state.filmHeightMm = live.filmHeightMm;
+    state.focusDistance = live.focusDistance;
+    state.aperture = live.aperture;
+    state.positionCm = live.positionCm;
+    state.panDeg = live.eulerDeg[0];
+    state.tiltDeg = live.eulerDeg[1];
+    state.rollDeg = live.eulerDeg[2];
     state.fovDeg = target->FieldOfView;
   }
   const auto rate = player_.GetTransportFps();
@@ -657,6 +896,27 @@ void ORDeviceVCam::reportState() {
   state.fps = player_.GetTransportFpsValue(rate);
   state.isPlaying = player_.IsPlaying;
   state.isRecording = player_.IsRecording;
+  state.isLooping = player_.LoopMode != kFBTransportNoLoop;
+  const auto scale = static_cast<FBVector3d>(AxisScale);
+  for (int i = 0; i < 3; ++i) {
+    state.axisScale[i] = static_cast<float>(scale[i]);
+  }
+  state.posCutoff = static_cast<float>(PositionCutoff);
+  state.rotCutoff = static_cast<float>(RotationCutoff);
+  state.killRoll = KillRoll;
+  state.hold = Hold;
+  state.localFlight = localFlight_;
+  state.moveSpeed = moveSpeed_;
+  state.lookSpeed = lookSpeed_;
+  auto& takes = system_.Scene->Takes;
+  for (int i = 0; i < takes.GetCount(); ++i) {
+    FBTake* take = takes[i];
+    FBTimeSpan span = take->LocalTimeSpan;
+    state.takes.push_back({static_cast<const char*>(take->Name), span.GetStart().GetFrame(rate),
+                           span.GetStop().GetFrame(rate)});
+  }
+  state.bookmarks = bookmarks_;
+  state.activeBookmarkId = activeBookmarkId_;
   if (FBTake* take = system_.CurrentTake) {
     state.takeName = static_cast<const char*>(take->Name);
     FBTimeSpan span = take->LocalTimeSpan;
@@ -668,5 +928,5 @@ void ORDeviceVCam::reportState() {
   state.captureTransport = stats.transport;
   state.captureWidth = stats.width;
   state.captureHeight = stats.height;
-  client_.sendJson(makeIpcJson(state));
+  return state;
 }

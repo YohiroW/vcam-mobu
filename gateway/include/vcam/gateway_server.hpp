@@ -73,6 +73,8 @@ private:
   void stopHud();
   void handleHudMessage(const std::string& raw);
   void flushHudPatchLocked();
+  void sendJoystickPoseLocked();
+  void resetInputLocked();
   void releaseHudInput(uint64_t playerId);
   void sendHudPrompt(const nlohmann::json& command);
 

@@ -1,4 +1,5 @@
 #include "vcam/camera_modifiers.hpp"
+#include "VCamPoseControls.h"
 #include "vcam/ipc_protocol.hpp"
 #include "vcam/shared_frame_ipc.hpp"
 
@@ -39,7 +40,7 @@ template<class T> bool closeEnough(const T& a, const T& b, double tolerance = 1e
 
 IpcPosePacket samplePose() {
   IpcPosePacket p;
-  p.flags = kHasControl | kHold | kKillRoll | kZeroOutPulse;
+  p.flags = kHasControl | kHold | kKillRoll | kZeroOutPulse | kLocalFlight;
   p.seq = 0x8877665544332211ull;
   p.timestampSec = 1.25;
   for (size_t i = 0; i < 16; ++i) {
@@ -56,7 +57,7 @@ IpcPosePacket samplePose() {
 
 void packetCodec() {
   auto bytes = serializePosePacket(samplePose());
-  require(bytes.size() == 192 && std::memcmp(bytes.data(), "VCMP\1\0\17\0", 8) == 0,
+  require(bytes.size() == 192 && std::memcmp(bytes.data(), "VCMP\1\0\37\0", 8) == 0,
           "v1 wire header");
   require(bytes[8] == 0x11 && bytes[15] == 0x88 && bytes[23] == 0x3f &&
           bytes[27] == 0x3f && bytes[91] == 0xbf && bytes[191] == 0x3f, "fixed LE offsets");
@@ -74,6 +75,41 @@ void packetCodec() {
   auto invalid = samplePose();
   invalid.mobuOpticalColMajor[4] = std::numeric_limits<float>::quiet_NaN();
   require(!deserializePosePacket(serializePosePacket(invalid)), "reject nonfinite pose");
+}
+
+void jsonCodec() {
+  ipc::MobuState state;
+  state.connected = state.hold = state.killRoll = state.localFlight = state.isLooping = true;
+  state.focusDistance = 475;
+  state.aperture = 4.5;
+  state.positionCm = {4, 7, -2};
+  state.panDeg = 34;
+  state.tiltDeg = 12;
+  state.rollDeg = -4;
+  state.axisScale = {2, 3, 4};
+  state.posCutoff = 1.25;
+  state.rotCutoff = 2.5;
+  state.moveSpeed = 4;
+  state.lookSpeed = 0.5;
+  state.takes = {{"Pickup", -10, 380}};
+  state.bookmarks = {{"bm-12", 12, "Close", 75, 36, 24, 425, 4, {1, 2, 3}, {0, 1, 0, 0}, {180, 0, 0}}};
+  state.activeBookmarkId = "bm-12";
+  require(makeIpcJson(state).get<ipc::MobuState>() == state, "complete telemetry JSON round trip");
+  const auto legacy = nlohmann::json{{"type", "mobuState"}, {"connected", true},
+                                     {"takeName", "Legacy"}, {"stopFrame", 48}}.get<ipc::MobuState>();
+  ipc::MobuState expected;
+  expected.connected = true;
+  expected.takeName = "Legacy";
+  expected.stopFrame = 48;
+  expected.takes.push_back({"Legacy", 0, 48});
+  require(legacy == expected, "partial v1 state receives defaults and its current take");
+  auto check = []<class T>(const T& value) {
+    const auto json = makeIpcJson(value);
+    require(json.at("type") == T::type && makeIpcJson(json.template get<T>()) == json, "command JSON round trip");
+  };
+  check(ipc::SetJoystickConfig{true, 2.f, 0.75f});
+  check(ipc::TakeAction{"create", "Take B"});
+  check(ipc::BookmarkAction{"step", "bm-2", "Wide", -1});
 }
 
 void filters() {
@@ -158,6 +194,83 @@ void modifiers() {
           std::abs(before.opticalColMajor[1]) > 0.1, "kill roll levels against world +Y");
 }
 
+void joystickAndRecall() {
+  CameraModifierChain planar;
+  const double half = std::sqrt(0.5);
+  const Quaternion turnLeft{0, half, 0, half};
+  const PositionCm raw{100, 50, 10};
+  planar.apply(raw, turnLeft, dt);
+  planar.params.joystickMove = {0.25f, 0.5f, 1};
+  auto pose = planar.stepWithoutPose(1);
+  require(closeEnough(pose.positionCm, PositionCm{-50, 125, -27.5}), "planar strafe, crane and forward at yaw 90");
+  planar.params.joystickMove = {};
+  require(closeEnough(planar.apply(raw, turnLeft, dt).positionCm, pose.positionCm), "stick release preserves position");
+  planar.params.joystickLook = {1, 0};
+  planar.params.lookSpeed = 2;
+  pose = planar.stepWithoutPose(1);
+  require(closeEnough(pose.orientation, kIdentityQuat) && closeEnough(pose.positionCm, PositionCm{-50, 125, -27.5}),
+          "pan right at double speed cancels positive yaw in place");
+  planar.params.joystickLook = {0, 1};
+  planar.params.lookSpeed = 1;
+  pose = planar.stepWithoutPose(1);
+  require(std::abs(pose.opticalColMajor[9] + half) < 1e-5, "positive tilt raises the optical forward axis");
+  planar.params.joystickLook = {};
+  planar.params.joystickMove = {0, 0, 1};
+  const auto flat = planar.stepWithoutPose(1);
+  require(closeEnough(flat.positionCm, PositionCm{-50, 125, -177.5}), "planar dolly ignores tilt");
+  planar.params.localFlight = true;
+  planar.params.moveSpeed = 2;
+  const auto flight = planar.stepWithoutPose(1);
+  require(closeEnough(flight.positionCm, PositionCm{-50, 125 + 300 * half, -177.5 - 300 * half}),
+          "pitched local dolly gains altitude at double speed");
+  planar.setHold(true);
+  require(planar.stepWithoutPose(1).opticalColMajor == flight.opticalColMajor, "held camera ignores sticks");
+
+  CameraModifierChain horizon;
+  horizon.apply({}, {0, 0, half, half}, dt);
+  horizon.params.killRoll = true;
+  horizon.params.joystickLook = {1, 0.25f};
+  require(std::abs(horizon.stepWithoutPose(0.1).opticalColMajor[1]) < 1e-6, "kill roll levels joystick look");
+
+  CameraModifierChain recalled;
+  recalled.params.posMinCutoff = recalled.params.rotMinCutoff = 1;
+  recalled.apply(raw, kIdentityQuat, dt);
+  const PositionCm target{520, 40, 33};
+  recalled.teleportTo(target, turnLeft);
+  pose = recalled.stepWithoutPose(0);
+  require(closeEnough(pose.positionCm, target) && closeEnough(pose.orientation, turnLeft),
+          "bookmark snaps before any tracking sample");
+  const PositionCm nextRaw{-20, -350, 500};
+  pose = recalled.apply(nextRaw, kIdentityQuat, dt);
+  require(closeEnough(pose.positionCm, target) && closeEnough(pose.orientation, turnLeft),
+          "first raw sample re-anchors at recalled pose");
+  recalled.params.posMinCutoff = 0;
+  pose = recalled.apply({-20, -350, 501}, kIdentityQuat, dt);
+  require(closeEnough(pose.positionCm, PositionCm{521, 40, 33}), "tracking continues in recalled coordinates");
+}
+
+void deviceModifierAuthority() {
+  CameraModifierChain chain;
+  CameraModifierParams artist;
+  artist.axisScale = {2, 1, 1};
+  IpcPosePacket stale;
+  stale.axisScale = {2, 1, 1};
+  stale.posCutoff = 1;
+  stale.rotCutoff = 2;
+  stale.flags = kHasControl | kHold | kKillRoll;
+  chain.apply({}, kIdentityQuat, dt);
+  applyDeviceControls(chain, artist, false, stale, true);
+  const auto pose = chain.apply({1, 0, 0}, kIdentityQuat, dt);
+  require(pose.positionCm[0] == 2 && !chain.params.killRoll &&
+              chain.params.posMinCutoff == 0 && chain.params.rotMinCutoff == 0,
+          "TCP artist settings win over stale UDP hold, roll, cutoffs and scale");
+  applyDeviceControls(chain, artist, false, stale, false);
+  require(chain.params.axisScale[0] == 4 && chain.params.killRoll &&
+              chain.params.posMinCutoff == 1 && chain.params.rotMinCutoff == 2 &&
+              chain.apply({100, 0, 0}, kIdentityQuat, dt).positionCm == pose.positionCm,
+          "Legacy UDP modifiers combine with device properties");
+}
+
 void udp() {
   UdpPoseReceiver receiver;
   UdpPoseSender sender;
@@ -204,10 +317,33 @@ void tcp() {
   require(!server.sendJson(makeIpcJson(ipc::RequestState{})), "no stale queue without a client");
   require(client.start(port, dcc.callbacks()), "start reconnecting client");
   eventually([&] { return gateway.connects == 1 && dcc.connects == 1; }, "initial connection");
+  MobuStatePublisher publisher;
+  ipc::MobuState telemetry;
+  int samples = 0;
+  auto poll = [&](int ms, bool dirty = false) {
+    return publisher.poll(client, MobuStatePublisher::Clock::time_point{} + std::chrono::milliseconds(ms), dirty, [&] {
+      ++samples;
+      return telemetry;
+    });
+  };
+  require(poll(0), "initial telemetry");
+  telemetry.positionCm[1] = 25;
+  require(!poll(49) && samples == 1 && poll(50), "changed telemetry sampled and sent at 50 ms");
+  telemetry.hold = true;
+  require(poll(51, true), "dirty device edit bypasses throttle");
+  require(!poll(101) && !poll(1001) && poll(1051), "unchanged state only heartbeats after one second");
+  telemetry.isPlaying = true;
+  require(poll(1101) && !poll(1150) && poll(1151), "playback reports at 20 Hz");
+  telemetry.isPlaying = false;
+  telemetry.isRecording = true;
+  require(poll(1201) && poll(1251), "recording reports at 20 Hz");
+  eventually([&] { return gateway.has(makeIpcJson(telemetry)); }, "receive throttled telemetry over TCP");
   ipc::MobuState state;
   state.cameraName = "Cámara\nB";
   state.takeName = std::string(12000, 'T');
+  state.bookmarks.resize(320);
   const auto report = makeIpcJson(state);
+  require(report.dump().size() > 64 * 1024, "scene bookmark snapshot spans the old message limit");
   require(client.sendJson(report), "send multi-buffer mobuState");
   const auto resolution = makeIpcJson(ipc::SetResolution{1920, 1080});
   const auto lens = makeIpcJson(ipc::SetCameraParams{35, 36, 24, 300, 2.8});
@@ -362,8 +498,11 @@ void sharedFrames() {
 int main() {
   try {
     packetCodec();
+    jsonCodec();
     filters();
     modifiers();
+    joystickAndRecall();
+    deviceModifierAuthority();
     udp();
     tcp();
     sharedFrames();

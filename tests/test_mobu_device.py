@@ -1,12 +1,16 @@
 """Run with mobupy for device metadata, or in MotionBuilder's Python Editor for camera binding too."""
 
+import json
+import os
+import tempfile
 import time
 
 
 def run():
     import pyfbsdk as fb
 
-    if not hasattr(fb, "FBSystem"):
+    fresh_standalone = not hasattr(fb, "FBSystem")
+    if fresh_standalone:
         import pyfbstandalone
 
         pyfbstandalone.initialize()
@@ -24,8 +28,30 @@ def run():
         raise
     if fb.FBApplication().ApplicationState == fb.FBApplicationState.kFBInteractive:
         run_on_idle(fb, check_binding(fb, device))
+    elif fresh_standalone:
+        check_bookmark_persistence(fb, device)
     else:
         device.FBDelete()
+
+
+def check_bookmark_persistence(fb, device):
+    scene = fb.FBSystem().Scene
+    if device not in scene.Devices:
+        scene.Devices.append(device)
+    saved = {"bookmarks": [{"id": "bm-4", "index": 4, "name": "Wide"}],
+             "activeBookmarkId": "bm-4", "nextBookmarkIndex": 5}
+    device.PropertyList.Find("Bookmarks JSON").Data = json.dumps(saved)
+    name = device.Name
+    app = fb.FBApplication()
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "bookmarks.fbx")
+        assert app.FileSave(path)
+        assert app.FileNew()
+        assert app.FileOpen(path)
+        loaded = next(d for d in fb.FBSystem().Scene.Devices if d.Name == name)
+        assert json.loads(loaded.PropertyList.Find("Bookmarks JSON").Data) == saved
+        loaded.FBDelete()
+    print("PASS: bookmark collection and selection survive FBX save/load")
 
 
 def check_binding(fb, device):

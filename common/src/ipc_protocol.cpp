@@ -13,6 +13,70 @@
 
 namespace vcam {
 
+void ipc::to_json(nlohmann::json& j, const MobuState& s) {
+  j = {{"connected", s.connected}, {"cameraName", s.cameraName},
+       {"focalLengthMm", s.focalLengthMm}, {"filmWidthMm", s.filmWidthMm},
+       {"filmHeightMm", s.filmHeightMm}, {"fovDeg", s.fovDeg},
+       {"isPlaying", s.isPlaying}, {"isRecording", s.isRecording},
+       {"currentFrame", s.currentFrame}, {"startFrame", s.startFrame},
+       {"stopFrame", s.stopFrame}, {"fps", s.fps},
+       {"takeName", s.takeName}, {"timecode", s.timecode},
+       {"captureMode", s.captureMode}, {"captureTransport", s.captureTransport},
+       {"captureWidth", s.captureWidth}, {"captureHeight", s.captureHeight},
+       {"focusDistance", s.focusDistance}, {"aperture", s.aperture},
+       {"isLooping", s.isLooping}, {"positionCm", s.positionCm},
+       {"panDeg", s.panDeg}, {"tiltDeg", s.tiltDeg},
+       {"rollDeg", s.rollDeg}, {"axisScale", s.axisScale},
+       {"posCutoff", s.posCutoff}, {"rotCutoff", s.rotCutoff},
+       {"killRoll", s.killRoll}, {"hold", s.hold},
+       {"localFlight", s.localFlight}, {"moveSpeed", s.moveSpeed},
+       {"lookSpeed", s.lookSpeed}, {"takes", s.takes},
+       {"bookmarks", s.bookmarks}, {"activeBookmarkId", s.activeBookmarkId}};
+}
+
+void ipc::from_json(const nlohmann::json& j, MobuState& s) {
+  const MobuState defaults;
+  s.connected = j.value("connected", defaults.connected);
+  s.cameraName = j.value("cameraName", defaults.cameraName);
+  s.focalLengthMm = j.value("focalLengthMm", defaults.focalLengthMm);
+  s.filmWidthMm = j.value("filmWidthMm", defaults.filmWidthMm);
+  s.filmHeightMm = j.value("filmHeightMm", defaults.filmHeightMm);
+  s.fovDeg = j.value("fovDeg", defaults.fovDeg);
+  s.isPlaying = j.value("isPlaying", defaults.isPlaying);
+  s.isRecording = j.value("isRecording", defaults.isRecording);
+  s.currentFrame = j.value("currentFrame", defaults.currentFrame);
+  s.startFrame = j.value("startFrame", defaults.startFrame);
+  s.stopFrame = j.value("stopFrame", defaults.stopFrame);
+  s.fps = j.value("fps", defaults.fps);
+  s.takeName = j.value("takeName", defaults.takeName);
+  s.timecode = j.value("timecode", defaults.timecode);
+  s.captureMode = j.value("captureMode", defaults.captureMode);
+  s.captureTransport = j.value("captureTransport", defaults.captureTransport);
+  s.captureWidth = j.value("captureWidth", defaults.captureWidth);
+  s.captureHeight = j.value("captureHeight", defaults.captureHeight);
+  s.focusDistance = j.value("focusDistance", defaults.focusDistance);
+  s.aperture = j.value("aperture", defaults.aperture);
+  s.isLooping = j.value("isLooping", defaults.isLooping);
+  s.positionCm = j.value("positionCm", defaults.positionCm);
+  s.panDeg = j.value("panDeg", defaults.panDeg);
+  s.tiltDeg = j.value("tiltDeg", defaults.tiltDeg);
+  s.rollDeg = j.value("rollDeg", defaults.rollDeg);
+  s.axisScale = j.value("axisScale", defaults.axisScale);
+  s.posCutoff = j.value("posCutoff", defaults.posCutoff);
+  s.rotCutoff = j.value("rotCutoff", defaults.rotCutoff);
+  s.killRoll = j.value("killRoll", defaults.killRoll);
+  s.hold = j.value("hold", defaults.hold);
+  s.localFlight = j.value("localFlight", defaults.localFlight);
+  s.moveSpeed = j.value("moveSpeed", defaults.moveSpeed);
+  s.lookSpeed = j.value("lookSpeed", defaults.lookSpeed);
+  s.takes = j.value("takes", defaults.takes);
+  s.bookmarks = j.value("bookmarks", defaults.bookmarks);
+  s.activeBookmarkId = j.value("activeBookmarkId", defaults.activeBookmarkId);
+  if (!j.contains("takes") && !s.takeName.empty()) {
+    s.takes.push_back({s.takeName, s.startFrame, s.stopFrame});
+  }
+}
+
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(IpcPosePacket) == sizeof(PoseBytes));
 static_assert(offsetof(IpcPosePacket, seq) == 8 && offsetof(IpcPosePacket, ueMatrixRowMajor) == 24);
@@ -31,7 +95,7 @@ std::optional<IpcPosePacket> deserializePosePacket(std::span<const uint8_t> byte
   const auto finite = [](const auto& values) {
     return std::ranges::all_of(values, [](float v) { return std::isfinite(v); });
   };
-  if (p.magic != kPoseMagic || p.version != 1 || (p.flags & ~0x0f) != 0 ||
+  if (p.magic != kPoseMagic || p.version != 1 || (p.flags & ~0x1f) != 0 ||
       !std::isfinite(p.timestampSec) || !finite(p.ueMatrixRowMajor) || !finite(p.mobuOpticalColMajor) ||
       !finite(p.axisScale) || !std::isfinite(p.posCutoff) || !std::isfinite(p.rotCutoff) ||
       !finite(p.joystickMove) || !finite(p.joystickLook)) {
@@ -146,7 +210,8 @@ std::optional<IpcPosePacket> UdpPoseReceiver::tryReceive() {
 
 namespace {
 using namespace std::chrono_literals;
-constexpr size_t kMaxJsonBytes = 64 * 1024;
+// State snapshots include every saved lens and transform in the scene's bookmark collection.
+constexpr size_t kMaxJsonBytes = 4 * 1024 * 1024;
 
 bool readable(SOCKET sock) {
   fd_set reads{};
