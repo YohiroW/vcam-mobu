@@ -25,3 +25,7 @@ compile_commands.json
 .idea/
 Thumbs.db
 .DS_Store
+
+# Offscreen web HUD
+hud/node_modules/
+hud/dist/
