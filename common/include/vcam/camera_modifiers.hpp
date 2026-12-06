@@ -24,6 +24,7 @@ class CameraModifierChain {
 public:
   CameraModifierParams params;
   void triggerZeroOut() noexcept;
+  void onStreamResumed() noexcept;
   void setHold(bool held) noexcept;
   void teleportTo(PositionCm targetPos, Quaternion targetOrientation) noexcept;
   ModifiedCameraPose stepWithoutPose(double dtSec) noexcept;

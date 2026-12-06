@@ -11,7 +11,9 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <format>
 
 namespace vcam {
@@ -82,7 +84,6 @@ void DiscoveryBeacon::log(const std::string& msg) const {
 bool DiscoveryBeacon::start(const DiscoveryBeaconConfig& cfg) {
   stop();
   config_ = cfg;
-  joinedAdapters_.clear();
 
   // Validate ASCII friendly name up front.
   if (!buildDiscoveryResponse(config_.guid, config_.wsPort, true, config_.friendlyName).has_value()) {
@@ -118,32 +119,7 @@ bool DiscoveryBeacon::start(const DiscoveryBeaconConfig& cfg) {
     return false;
   }
 
-  IN_ADDR mcastAddr{};
-  inet_pton(AF_INET, std::string(kDiscoveryMulticastGroup).c_str(), &mcastAddr);
-
-  const auto ifaces = enumerateActiveIpv4Interfaces();
-  for (const IN_ADDR& ifAddr : ifaces) {
-    ip_mreq mreq{};
-    mreq.imr_multiaddr = mcastAddr;
-    mreq.imr_interface = ifAddr;
-    if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
-                   sizeof(mreq)) == 0) {
-      joinedAdapters_.push_back(formatIpv4(ifAddr));
-    }
-  }
-
-  // Fallback join on INADDR_ANY if no explicit interface joined.
-  if (joinedAdapters_.empty()) {
-    ip_mreq mreq{};
-    mreq.imr_multiaddr = mcastAddr;
-    mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-    if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
-                   sizeof(mreq)) == 0) {
-      joinedAdapters_.push_back("0.0.0.0 (INADDR_ANY)");
-    } else {
-      log(std::format("[Discovery] Warning: IP_ADD_MEMBERSHIP failed: {}", WSAGetLastError()));
-    }
-  }
+  refreshMemberships();
 
   running_.store(true, std::memory_order_release);
   thread_ = std::thread([this]() { runLoop(); });
@@ -164,13 +140,69 @@ void DiscoveryBeacon::stop() {
     WSACleanup();
     wsaInitialized_ = false;
   }
+  std::lock_guard lock(adaptersMutex_);
+  joinedAdapters_.clear();
+}
+
+std::vector<std::string> DiscoveryBeacon::joinedAdapters() const {
+  std::lock_guard lock(adaptersMutex_);
+  return joinedAdapters_;
+}
+
+void DiscoveryBeacon::refreshMemberships() {
+  const SOCKET sock = toSocket(socketHandle_);
+  ip_mreq membership{};
+  inet_pton(AF_INET, std::string(kDiscoveryMulticastGroup).c_str(), &membership.imr_multiaddr);
+  auto interfaces = enumerateActiveIpv4Interfaces();
+  if (interfaces.empty()) {
+    interfaces.push_back(IN_ADDR{});
+  }
+  auto joined = joinedAdapters();
+  std::erase_if(joined, [&](const std::string& ip) {
+    inet_pton(AF_INET, ip.c_str(), &membership.imr_interface);
+    if (std::ranges::find(interfaces, membership.imr_interface.s_addr,
+                          [](IN_ADDR addr) { return addr.s_addr; }) != interfaces.end()) {
+      return false;
+    }
+    setsockopt(sock, IPPROTO_IP, IP_DROP_MEMBERSHIP, reinterpret_cast<const char*>(&membership),
+               sizeof(membership));
+    return true;
+  });
+  auto join = [&](IN_ADDR addr) {
+    const auto ip = formatIpv4(addr);
+    if (std::ranges::find(joined, ip) != joined.end()) {
+      return;
+    }
+    membership.imr_interface = addr;
+    if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&membership),
+                   sizeof(membership)) == 0 || WSAGetLastError() == WSAEADDRINUSE) {
+      joined.push_back(ip);
+    }
+  };
+  for (const auto addr : interfaces) {
+    join(addr);
+  }
+  if (joined.empty() && interfaces.front().s_addr != INADDR_ANY) {
+    join(IN_ADDR{});
+  }
+  if (joined.empty()) {
+    log("[Discovery] No IPv4 multicast membership. Retrying in five seconds.");
+  }
+  std::lock_guard lock(adaptersMutex_);
+  joinedAdapters_ = std::move(joined);
 }
 
 void DiscoveryBeacon::runLoop() {
   SOCKET sock = toSocket(socketHandle_);
   std::array<uint8_t, 512> buf{};
+  auto nextRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 
   while (running_.load(std::memory_order_acquire)) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextRefresh) {
+      refreshMemberships();
+      nextRefresh = now + std::chrono::seconds(5);
+    }
     fd_set readSet;
     FD_ZERO(&readSet);
     FD_SET(sock, &readSet);

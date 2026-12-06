@@ -107,6 +107,7 @@ void jsonCodec() {
     const auto json = makeIpcJson(value);
     require(json.at("type") == T::type && makeIpcJson(json.template get<T>()) == json, "command JSON round trip");
   };
+  check(ipc::Heartbeat{42});
   check(ipc::SetJoystickConfig{true, 2.f, 0.75f});
   check(ipc::TakeAction{"create", "Take B"});
   check(ipc::BookmarkAction{"step", "bm-2", "Wide", -1});

@@ -45,6 +45,16 @@ void CameraModifierChain::triggerZeroOut() noexcept {
   zeroPending_ = true;
 }
 
+void CameraModifierChain::onStreamResumed() noexcept {
+  if (hasOutput_) {
+    releasePending_ = true;
+    zeroPending_ = false;
+    teleportPending_ = false;
+    positionFilter_.reset();
+    rotationFilter_.reset();
+  }
+}
+
 void CameraModifierChain::setHold(bool held) noexcept {
   if (held_ && !held && hasOutput_) {
     releasePending_ = true;
@@ -107,6 +117,12 @@ void CameraModifierChain::advanceJoystick(double dtSec) noexcept {
 ModifiedCameraPose CameraModifierChain::stepWithoutPose(double dtSec) noexcept {
   if (held_ && hasOutput_) {
     return last_;
+  }
+  if (releasePending_) {
+    // Fly from the last evaluated pose until a new tracking origin arrives.
+    const bool zeroOnNextPose = zeroPending_;
+    teleportTo(last_.positionCm, last_.orientation);
+    zeroPending_ = zeroOnNextPose;
   }
   if (!hasOutput_) {
     teleportPending_ = true;

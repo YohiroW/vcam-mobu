@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -32,16 +33,18 @@ public:
   bool start(const DiscoveryBeaconConfig& cfg);
   void stop();
 
-  const std::vector<std::string>& joinedAdapters() const noexcept { return joinedAdapters_; }
+  std::vector<std::string> joinedAdapters() const;
 
 private:
   void runLoop();
+  void refreshMemberships();
   void log(const std::string& msg) const;
 
   DiscoveryBeaconConfig config_{};
   uintptr_t socketHandle_{~uintptr_t{0}};
   std::atomic<bool> running_{false};
   std::thread thread_;
+  mutable std::mutex adaptersMutex_;
   std::vector<std::string> joinedAdapters_;
   bool wsaInitialized_{false};
 };

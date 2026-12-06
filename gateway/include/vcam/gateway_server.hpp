@@ -44,6 +44,10 @@ struct GatewayConfig {
   std::string hudDir, hudUrl;
   std::optional<double> hudScaleOverride;
   std::string hudPrefsPath;
+  uint32_t iceDisconnectGraceMs{6000};
+  uint32_t wsIdleTimeoutMs{30000};
+  uint32_t unsubscribedTimeoutMs{15000};
+  uint32_t dcSendFailureThreshold{3};
 };
 
 /// Standalone Unreal VCam / PixelStreaming v1 Gateway server.
@@ -72,7 +76,9 @@ private:
   void setupDataChannelCallbacks(const std::shared_ptr<PeerSession>& session);
   void handleDataChannelBinary(const std::shared_ptr<PeerSession>& session,
                                std::span<const uint8_t> bytes);
-  void cleanupPeer(uint64_t playerId);
+  enum class CleanupReason { Disconnect, Watchdog, StaleSibling };
+  void cleanupPeer(uint64_t playerId, CleanupReason reason = CleanupReason::Disconnect);
+  void closeRetiredPeers();
   void startHud();
   void stopHud();
   void handleHudMessage(const std::string& raw);
@@ -86,6 +92,7 @@ private:
   bool sendDcBinary(const std::shared_ptr<PeerSession>& session,
                     const std::vector<uint8_t>& bytes);
   void requestKeyFrame() noexcept;
+  void refreshPeerStream();
   void requestResolutionChange(uint32_t width, uint32_t height);
 
   void videoPumpLoop();
@@ -106,6 +113,7 @@ private:
   std::mutex logMutex_;
   std::mutex sessionsMutex_;
   std::unordered_map<uint64_t, std::shared_ptr<PeerSession>> sessions_;
+  std::vector<std::shared_ptr<PeerSession>> retiredPeers_;
 
   SessionState sessionState_;
   UdpPoseSender poseSender_;

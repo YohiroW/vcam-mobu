@@ -194,6 +194,7 @@ bool ORDeviceVCam::start() {
     Status = "Control client could not start";
     return false;
   }
+  resumeStream_ = false;
   resetStream_ = true;
   active_ = true;
   bookmarksLoaded_ = false;
@@ -379,6 +380,12 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     std::lock_guard lock(sampleMutex_);
     clearPoseStream();
   }
+  if (resumeStream_.exchange(false)) {
+    modifiers_.onStreamResumed();
+    lastControls_ = {};
+    hasSequence_ = zeroLevel_ = false;
+    lastPoseTime_ = 0;
+  }
   {
     std::lock_guard lock(sampleMutex_);
     if (pendingTeleport_) {
@@ -394,19 +401,29 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   const double elapsed = lastSync_ == Clock::time_point{} ? 1.0 / 60 :
       std::clamp(std::chrono::duration<double>(now - lastSync_).count(), 0.0, 0.1);
   lastSync_ = now;
-  std::vector<IpcPosePacket> packets;
+  struct InputSample {
+    IpcPosePacket packet;
+    bool restarted;
+  };
+  std::vector<InputSample> packets;
   // Drain a burst in order so release and zero-out edges survive dropped display frames.
   for (int n = 0; n < 256; ++n) {
     auto packet = poses_.tryReceive();
     if (!packet) {
       break;
     }
-    if (hasSequence_ && packet->seq <= lastSequence_) {
-      continue;
+    const bool restarted = hasSequence_ && packet->seq <= lastSequence_;
+    if (restarted) {
+      const bool idle = now - lastInput_ > std::chrono::milliseconds(500);
+      const bool nearOrigin = packet->seq <= 4 && lastSequence_ > 4;
+      if (!idle && !nearOrigin) {
+        continue;
+      }
     }
+    lastInput_ = now;
     hasSequence_ = true;
     lastSequence_ = packet->seq;
-    packets.push_back(*packet);
+    packets.push_back({*packet, restarted});
   }
   const auto received = packets.size();
   auto sticksActive = [&] {
@@ -429,9 +446,13 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   device.lookSpeed = lookSpeed_;
   const bool tcpConnected = connected_;
   const bool held = Hold;
-  for (const auto& packet : packets) {
+  for (const auto& [packet, restarted] : packets) {
+    if (restarted) {
+      modifiers_.onStreamResumed();
+      zeroLevel_ = false;
+      lastPoseTime_ = 0;
+    }
     lastControls_ = packet;
-    lastInput_ = now;
     if (!(packet.flags & kHasControl)) {
       latest.reset();
       zeroLevel_ = false;
@@ -645,7 +666,8 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
       Status = connected_ ? "Gateway connected" : "Waiting for gateway";
       announced_ = 0;
       stateDirty_ = true;
-      resetStream_ = true;
+      resumeStream_ = true;
+      statePublisher_.reset();
     } else {
       try {
         handle(std::get<nlohmann::json>(event));

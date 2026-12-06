@@ -49,6 +49,7 @@ public:
 
 private:
   void eraseFromQueueLocked(uint64_t playerId);
+  bool isConnectedLocked(uint64_t playerId) const;
 
   mutable std::mutex mutex_;
   std::vector<uint64_t> connectedPlayers_;

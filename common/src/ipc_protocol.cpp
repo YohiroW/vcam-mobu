@@ -255,11 +255,58 @@ struct TcpJsonChannel::Impl {
   JsonCallbacks callbacks;
   std::jthread worker;
 
-  void receive(std::stop_token stop, SOCKET sock) {
+  bool sendLine(const std::string& line) {
+    std::lock_guard lock(sendMutex);
+    if (peer == INVALID_SOCKET) {
+      return false;
+    }
+    size_t sent = 0;
+    while (sent < line.size()) {
+      const int n = send(peer, line.data() + sent, static_cast<int>(line.size() - sent), 0);
+      if (n <= 0) {
+        shutdown(peer, SD_BOTH);
+        return false;
+      }
+      sent += n;
+    }
+    return true;
+  }
+
+  // Return an already accepted replacement so it starts with fresh framing and deadlines.
+  SOCKET receive(std::stop_token stop, SOCKET sock) {
+    using Clock = std::chrono::steady_clock;
+    auto lastRx = Clock::now();
+    auto nextHeartbeat = lastRx + 2s;
+    uint64_t sequence = 0;
     std::string pending;
     char chunk[4096];
     while (!stop.stop_requested()) {
-      if (!readable(sock)) {
+      fd_set reads{};
+      FD_SET(sock, &reads);
+      if (listener != INVALID_SOCKET) {
+        FD_SET(listener, &reads);
+      }
+      timeval timeout{0, 50'000};
+      if (select(0, &reads, nullptr, nullptr, &timeout) == SOCKET_ERROR) {
+        break;
+      }
+      if (listener != INVALID_SOCKET && FD_ISSET(listener, &reads)) {
+        const SOCKET replacement = accept(listener, nullptr, nullptr);
+        if (replacement != INVALID_SOCKET) {
+          return replacement;
+        }
+      }
+      const auto now = Clock::now();
+      if (now - lastRx >= 6s) {
+        break;
+      }
+      if (now >= nextHeartbeat) {
+        if (!sendLine(makeIpcJson(ipc::Heartbeat{++sequence}).dump() + '\n')) {
+          break;
+        }
+        nextHeartbeat = now + 2s;
+      }
+      if (!FD_ISSET(sock, &reads)) {
         continue;
       }
       int n = recv(sock, chunk, sizeof(chunk), 0);
@@ -274,11 +321,14 @@ struct TcpJsonChannel::Impl {
           break;
         }
         if (end - start > kMaxJsonBytes) {
-          return;
+          return INVALID_SOCKET;
         }
         auto msg = nlohmann::json::parse(pending.begin() + start, pending.begin() + end, nullptr, false);
-        if (msg.is_object() && callbacks.onMessage) {
-          callbacks.onMessage(msg);
+        if (msg.is_object()) {
+          lastRx = Clock::now();
+          if (callbacks.onMessage && !(msg.contains("type") && msg["type"] == ipc::Heartbeat::type)) {
+            callbacks.onMessage(msg);
+          }
         }
         start = end + 1;
       }
@@ -287,17 +337,19 @@ struct TcpJsonChannel::Impl {
         break;
       }
     }
+    return INVALID_SOCKET;
   }
 
   void run(std::stop_token stop, bool server) {
+    SOCKET replacement = INVALID_SOCKET;
     while (!stop.stop_requested()) {
-      SOCKET sock = INVALID_SOCKET;
-      if (server) {
+      SOCKET sock = std::exchange(replacement, INVALID_SOCKET);
+      if (server && sock == INVALID_SOCKET) {
         if (!readable(listener)) {
           continue;
         }
         sock = accept(listener, nullptr, nullptr);
-      } else {
+      } else if (!server) {
         sock = connectLoopback(port);
       }
       if (sock == INVALID_SOCKET) {
@@ -313,7 +365,7 @@ struct TcpJsonChannel::Impl {
       if (callbacks.onConnectionChanged) {
         callbacks.onConnectionChanged(true);
       }
-      receive(stop, sock);
+      replacement = receive(stop, sock);
       {
         std::lock_guard lock(sendMutex);
         shutdown(peer, SD_BOTH);
@@ -323,6 +375,7 @@ struct TcpJsonChannel::Impl {
         callbacks.onConnectionChanged(false);
       }
     }
+    closeSocket(replacement);
   }
 };
 
@@ -366,26 +419,19 @@ bool TcpJsonChannel::sendJson(const nlohmann::json& message) {
     return false;
   }
   line.push_back('\n');
-  std::lock_guard lock(impl_->sendMutex);
-  if (impl_->peer == INVALID_SOCKET) {
-    return false;
-  }
-  size_t sent = 0;
-  while (sent < line.size()) {
-    const int n = send(impl_->peer, line.data() + sent, static_cast<int>(line.size() - sent), 0);
-    if (n <= 0) {
-      shutdown(impl_->peer, SD_BOTH);
-      return false;
-    }
-    sent += n;
-  }
-  return true;
+  return impl_->sendLine(line);
 }
 bool TcpJsonServer::start(uint16_t port, JsonCallbacks callbacks) {
   return startChannel(true, port, std::move(callbacks));
 }
 bool TcpJsonClient::start(uint16_t port, JsonCallbacks callbacks) {
   return startChannel(false, port, std::move(callbacks));
+}
+
+void MobuStatePublisher::reset() noexcept {
+  lastReport_.reset();
+  lastSend_ = {};
+  nextSample_ = {};
 }
 
 } // namespace vcam

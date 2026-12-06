@@ -2,9 +2,11 @@
 #include "vcam/hud_prefs.hpp"
 
 #include <rtc/rtc.hpp>
+#include <ws2tcpip.h>
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -15,6 +17,34 @@
 
 namespace vcam {
 namespace {
+
+using Clock = std::chrono::steady_clock;
+using IceState = rtc::PeerConnection::IceState;
+
+std::string remoteIpFromAddress(const std::string& address) {
+  if (address.starts_with('[')) {
+    const auto end = address.find(']');
+    return end == std::string::npos ? std::string{} : address.substr(1, end - 1);
+  }
+  const auto colon = address.rfind(':');
+  if (colon == std::string::npos) {
+    return address;
+  }
+  // libdatachannel also appends the numeric service to unbracketed IPv6 hosts.
+  uint16_t port{};
+  const auto end = address.data() + address.size();
+  const auto parsed = std::from_chars(address.data() + colon + 1, end, port);
+  if (parsed.ec == std::errc{} && parsed.ptr == end) {
+    const auto host = address.substr(0, colon);
+    const auto numericHost = host.substr(0, host.find('%'));
+    IN6_ADDR buffer{};
+    if (inet_pton(AF_INET6, numericHost.c_str(), &buffer) == 1 ||
+        inet_pton(AF_INET, numericHost.c_str(), &buffer) == 1) {
+      return host;
+    }
+  }
+  return address;
+}
 
 bool urlHasOfferToReceiveTrue(const std::optional<std::string>& pathOpt) {
   if (!pathOpt.has_value()) {
@@ -71,12 +101,17 @@ struct GatewayServer::WebRtcHolder {
 struct GatewayServer::PeerSession {
   uint64_t playerId{0};
   std::shared_ptr<rtc::WebSocket> ws;
-  bool offerToReceive{false};
+  std::string remoteIp;
+  std::atomic<bool> offerToReceive{false};
   std::atomic<bool> subscribed{false};
-  bool ownsQuality{false};
-  bool closed{false};
+  std::atomic<bool> closed{false};
 
   std::mutex mutex;
+  Clock::time_point connectedAt{Clock::now()}, lastActivityAt{connectedAt};
+  std::optional<Clock::time_point> disconnectedSince;
+  IceState iceState{IceState::New};
+  uint32_t consecutiveDcSendFailures{};
+  bool dcWasOpen{};
   std::shared_ptr<rtc::PeerConnection> pc;
   std::shared_ptr<rtc::Track> videoTrack;
   std::shared_ptr<rtc::RtpPacketizationConfig> rtpConfig;
@@ -86,6 +121,54 @@ struct GatewayServer::PeerSession {
   std::unordered_map<std::string, int> midToIndex;
   std::chrono::steady_clock::time_point streamStart{};
   bool streamStartInit{false};
+
+  // The WS message callback serializes resubscription. During retirement that
+  // callback is detached first. RTC can synchronously invoke callbacks on close.
+  void closeSubscription() {
+    if (!pc) {
+      return;
+    }
+    pc->resetCallbacks();
+    std::shared_ptr<rtc::DataChannel> channel;
+    std::shared_ptr<rtc::Track> track;
+    std::shared_ptr<rtc::PeerConnection> connection;
+    {
+      std::lock_guard lock(mutex);
+      channel = std::move(dc);
+      track = std::move(videoTrack);
+      connection = std::move(pc);
+      dcWasOpen = false;
+      consecutiveDcSendFailures = 0;
+      disconnectedSince.reset();
+      iceState = IceState::New;
+      remoteDescSet = false;
+      pendingRemoteCandidates.clear();
+    }
+    if (channel) {
+      channel->resetCallbacks();
+      channel->close();
+    }
+    if (track) {
+      track->resetCallbacks();
+      track->close();
+    }
+    connection->close();
+  }
+
+  bool expired(const GatewayConfig& config, Clock::time_point now) const {
+    if (config.dcSendFailureThreshold > 0 && consecutiveDcSendFailures >= config.dcSendFailureThreshold) {
+      return true;
+    }
+    if (iceState == IceState::Disconnected) {
+      return config.iceDisconnectGraceMs > 0 && disconnectedSince &&
+             now - *disconnectedSince >= std::chrono::milliseconds(config.iceDisconnectGraceMs);
+    }
+    if (iceState == IceState::Connected || iceState == IceState::Completed || (dc && dc->isOpen())) {
+      return false;
+    }
+    const auto timeout = subscribed ? config.wsIdleTimeoutMs : config.unsubscribedTimeoutMs;
+    return timeout > 0 && now - lastActivityAt >= std::chrono::milliseconds(timeout);
+  }
 };
 
 GatewayServer::GatewayServer() : webrtc_(std::make_unique<WebRtcHolder>()) {}
@@ -265,19 +348,20 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
 
 void GatewayServer::releaseHudInput(uint64_t playerId) {
   std::lock_guard lock(hudMutex_);
-  if (!hudRenderer_) {
-    return;
-  }
   std::erase_if(promptOwners_, [&](const auto& pending) {
     if (pending.second != playerId) {
       return false;
     }
-    hudRenderer_->postHostMessageJson(nlohmann::json{{"type","stringPromptResult"},{"requestId",pending.first},
-                                                     {"cancelled",true},{"text",""}}.dump());
+    if (hudRenderer_) {
+      hudRenderer_->postHostMessageJson(nlohmann::json{{"type","stringPromptResult"},{"requestId",pending.first},
+                                                       {"cancelled",true},{"text",""}}.dump());
+    }
     return true;
   });
   if (touchOwner_ == playerId) {
-    hudRenderer_->cancelAllTouches();
+    if (hudRenderer_) {
+      hudRenderer_->cancelAllTouches();
+    }
     resetInputLocked();
     touchOwner_.reset();
   }
@@ -424,20 +508,12 @@ bool GatewayServer::start(const GatewayConfig& config) {
 }
 
 void GatewayServer::stop() {
-  controlServer_.stop();
-  poseSender_.close();
-  if (!running_.exchange(false, std::memory_order_acq_rel)) {
-    stopHud();
-    discoveryBeacon_.stop();
-    if (webrtc_ && webrtc_->wsServer) {
-      webrtc_->wsServer->stop();
-      webrtc_->wsServer.reset();
-    }
-    encoder_.shutdown();
-    return;
-  }
-
+  running_.store(false, std::memory_order_release);
   streamReady_.store(false, std::memory_order_release);
+  if (webrtc_ && webrtc_->wsServer) {
+    webrtc_->wsServer->stop();
+    webrtc_->wsServer.reset();
+  }
   discoveryBeacon_.stop();
 
   if (videoThread_.joinable()) {
@@ -446,56 +522,20 @@ void GatewayServer::stop() {
   if (timerThread_.joinable()) {
     timerThread_.join();
   }
-  stopHud();
-
-  std::vector<std::shared_ptr<PeerSession>> toClose;
+  std::vector<uint64_t> toClose;
   {
     std::lock_guard lock(sessionsMutex_);
     for (auto& [id, sess] : sessions_) {
-      toClose.push_back(sess);
-    }
-    sessions_.clear();
-  }
-
-  for (const auto& sess : toClose) {
-    sessionState_.onPlayerDisconnected(sess->playerId);
-    std::lock_guard pLock(sess->mutex);
-    sess->closed = true;
-    if (sess->dc) {
-      try {
-        sess->dc->close();
-      } catch (...) {
-      }
-      sess->dc.reset();
-    }
-    if (sess->videoTrack) {
-      try {
-        sess->videoTrack->close();
-      } catch (...) {
-      }
-      sess->videoTrack.reset();
-    }
-    if (sess->pc) {
-      try {
-        sess->pc->close();
-      } catch (...) {
-      }
-      sess->pc.reset();
-    }
-    if (sess->ws) {
-      try {
-        sess->ws->close();
-      } catch (...) {
-      }
-      sess->ws.reset();
+      toClose.push_back(id);
     }
   }
-
-  if (webrtc_ && webrtc_->wsServer) {
-    webrtc_->wsServer->stop();
-    webrtc_->wsServer.reset();
+  for (const auto id : toClose) {
+    cleanupPeer(id);
   }
-
+  closeRetiredPeers();
+  controlServer_.stop();
+  stopHud();
+  poseSender_.close();
   encoder_.shutdown();
 }
 
@@ -512,13 +552,14 @@ void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
   auto session = std::make_shared<PeerSession>();
   session->playerId = playerId;
   session->ws = wsPtr;
+  const auto remoteAddr = wsPtr->remoteAddress().value_or("");
+  session->remoteIp = remoteIpFromAddress(remoteAddr);
 
   {
     std::lock_guard lock(sessionsMutex_);
     sessions_[playerId] = session;
   }
 
-  const std::string remoteAddr = wsPtr->remoteAddress().value_or("unknown");
   logLine(std::format("[WS] Player {} connected from {}", playerId, remoteAddr));
 
   std::weak_ptr<PeerSession> weakSess = session;
@@ -529,8 +570,12 @@ void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
       return;
     }
     s->offerToReceive = urlHasOfferToReceiveTrue(s->ws->path());
+    {
+      std::lock_guard lock(s->mutex);
+      s->lastActivityAt = Clock::now();
+    }
     logLine(std::format("[WS] Player {} handshake open (path='{}', offerToReceive={})",
-                        s->playerId, s->ws->path().value_or("/"), s->offerToReceive));
+                        s->playerId, s->ws->path().value_or("/"), s->offerToReceive.load()));
 
     nlohmann::json cfgMsg = {
         {"type", "config"},
@@ -539,6 +584,7 @@ void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
     sendWsBinaryJson(s, cfgMsg);
   };
 
+  wsPtr->onOpen(std::move(onOpenAction));
   wsPtr->onMessage([this, weakSess](rtc::message_variant data) {
     auto s = weakSess.lock();
     if (!s || !running_.load(std::memory_order_acquire)) {
@@ -569,18 +615,14 @@ void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
       return;
     }
     logLine(std::format("[WS] Player {} error: {}", s->playerId, err));
+    // libdatachannel reports terminal TCP, proxy, TLS and handshake failures here.
+    cleanupPeer(s->playerId);
   });
-
-  if (wsPtr->isOpen()) {
-    onOpenAction();
-  } else {
-    wsPtr->onOpen(std::move(onOpenAction));
-  }
 }
 
 void GatewayServer::sendWsBinaryJson(const std::shared_ptr<PeerSession>& session,
                                      const nlohmann::json& j) {
-  if (!session || !session->ws || !session->ws->isOpen()) {
+  if (!session || session->closed || !session->ws || !session->ws->isOpen()) {
     return;
   }
   const std::string utf8 = j.dump();
@@ -597,21 +639,49 @@ bool GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
   std::shared_ptr<rtc::DataChannel> dc;
   {
     std::lock_guard lock(session->mutex);
+    if (session->closed) {
+      return false;
+    }
     dc = session->dc;
   }
-  if (!dc || !dc->isOpen()) {
-    return false;
+  const bool open = dc && dc->isOpen();
+  bool sent = false;
+  if (open) {
+    try {
+      // A false return means SCTP buffered the message; it was still accepted.
+      dc->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
+      sent = true;
+    } catch (const std::exception&) {
+    }
   }
-  try {
-    dc->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
-    return true;
-  } catch (...) {
-    return false;
+  bool expired = false;
+  {
+    std::lock_guard lock(session->mutex);
+    if (!session->closed && session->dc == dc) {
+      if (sent) {
+        session->consecutiveDcSendFailures = 0;
+      } else if (open || session->dcWasOpen) {
+        ++session->consecutiveDcSendFailures;
+        expired = config_.dcSendFailureThreshold > 0 &&
+                  session->consecutiveDcSendFailures >= config_.dcSendFailureThreshold;
+      }
+    }
   }
+  if (expired) {
+    cleanupPeer(session->playerId, CleanupReason::Watchdog);
+  }
+  return sent;
 }
 
 void GatewayServer::handleSignallingText(const std::shared_ptr<PeerSession>& session,
                                          const std::string& text) {
+  {
+    std::lock_guard lock(session->mutex);
+    if (session->closed) {
+      return;
+    }
+    session->lastActivityAt = Clock::now();
+  }
   nlohmann::json msg;
   try {
     msg = nlohmann::json::parse(text);
@@ -759,23 +829,31 @@ void GatewayServer::handleSignallingText(const std::shared_ptr<PeerSession>& ses
 }
 
 void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& session) {
-  {
-    std::lock_guard lock(session->mutex);
-    if (session->pc) {
-      try {
-        session->pc->close();
-      } catch (...) {
+  std::vector<uint64_t> siblings;
+  if (!session->remoteIp.empty()) {
+    std::lock_guard lock(sessionsMutex_);
+    for (const auto& [id, other] : sessions_) {
+      if (other != session && other->remoteIp == session->remoteIp) {
+        siblings.push_back(id);
       }
-      session->pc.reset();
-      session->dc.reset();
-      session->videoTrack.reset();
-      session->remoteDescSet = false;
-      session->pendingRemoteCandidates.clear();
     }
   }
-
-  session->subscribed = true;
-  session->ownsQuality = sessionState_.onPlayerConnected(session->playerId);
+  for (const auto id : siblings) {
+    cleanupPeer(id, CleanupReason::StaleSibling);
+  }
+  if (session->subscribed) {
+    session->closeSubscription();
+    releaseHudInput(session->playerId);
+  }
+  {
+    std::lock_guard lock(session->mutex);
+    if (session->closed) {
+      return;
+    }
+    sessionState_.onPlayerConnected(session->playerId);
+    session->subscribed = true;
+  }
+  refreshPeerStream();
 
   rtc::Configuration pcConfig{};
   pcConfig.disableAutoNegotiation = true;
@@ -797,9 +875,14 @@ void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& se
       rtc::NalUnit::Separator::StartSequence, rtpConfig);
   auto srReporter = std::make_shared<rtc::RtcpSrReporter>(rtpConfig);
   auto nackResponder = std::make_shared<rtc::RtcpNackResponder>();
-  auto pliHandler = std::make_shared<rtc::PliHandler>([this, id = session->playerId]() {
-    logLine(std::format("[WebRTC] Player {} PLI/FIR received -> forcing IDR", id));
-    requestKeyFrame();
+  auto pliHandler = std::make_shared<rtc::PliHandler>([this, weak = std::weak_ptr(session)]() {
+    if (auto s = weak.lock()) {
+      std::lock_guard lock(s->mutex);
+      if (!s->closed) {
+        logLine(std::format("[WebRTC] Player {} PLI/FIR received -> forcing IDR", s->playerId));
+        requestKeyFrame();
+      }
+    }
   });
 
   packetizer->addToChain(srReporter);
@@ -835,9 +918,24 @@ void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& se
       if (!s) {
         return;
       }
+      std::shared_ptr<rtc::DataChannel> previous;
+      {
+        std::lock_guard lock(s->mutex);
+        if (s->closed) {
+          return;
+        }
+        previous = s->dc;
+      }
+      if (previous) {
+        previous->resetCallbacks();
+        previous->close();
+        releaseHudInput(s->playerId);
+      }
       {
         std::lock_guard lock(s->mutex);
         s->dc = std::move(dc);
+        s->dcWasOpen = false;
+        s->consecutiveDcSendFailures = 0;
       }
       setupDataChannelCallbacks(s);
     });
@@ -892,11 +990,25 @@ void GatewayServer::setupPeerCallbacks(const std::shared_ptr<PeerSession>& sessi
     if (!s) {
       return;
     }
+    {
+      std::lock_guard lock(s->mutex);
+      if (s->closed) {
+        return;
+      }
+      if (state == IceState::Disconnected && s->iceState != state) {
+        s->disconnectedSince = Clock::now();
+      } else if (state == IceState::Connected || state == IceState::Completed) {
+        s->disconnectedSince.reset();
+      }
+      s->iceState = state;
+    }
     std::ostringstream oss;
     oss << state;
     logLine(std::format("[WebRTC] Player {} ICE state -> {}", s->playerId, oss.str()));
-    if (state == rtc::PeerConnection::IceState::Connected) {
-      requestKeyFrame();
+    if (state == IceState::Connected || state == IceState::Completed) {
+      refreshPeerStream();
+    } else if (state == IceState::Failed || state == IceState::Closed) {
+      cleanupPeer(s->playerId);
     }
   });
 
@@ -942,6 +1054,15 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
     if (!s || !running_.load(std::memory_order_acquire)) {
       return;
     }
+    {
+      std::lock_guard lock(s->mutex);
+      if (s->closed || s->dcWasOpen) {
+        return;
+      }
+      s->dcWasOpen = true;
+      s->lastActivityAt = Clock::now();
+      s->consecutiveDcSendFailures = 0;
+    }
     logLine(std::format("[DataChannel] Player {} channel open -> sending UE VCam handshake",
                         s->playerId));
 
@@ -955,8 +1076,8 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
     sendDcBinary(s, buildInitialSettingsMessage(initCfg));
 
     sendDcBinary(s, buildInputControlOwnership(true));
-    sendDcBinary(s, buildQualityControlOwnership(s->ownsQuality));
-    requestKeyFrame();
+    sendDcBinary(s, buildQualityControlOwnership(sessionState_.ownsQualityControl(s->playerId)));
+    refreshPeerStream();
   };
 
   dc->onMessage([this, weakSess](rtc::message_variant data) {
@@ -981,15 +1102,21 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
     releaseHudInput(s->playerId);
   });
 
+  dc->onOpen(sendHandshake);
   if (dc->isOpen()) {
     sendHandshake();
-  } else {
-    dc->onOpen(std::move(sendHandshake));
   }
 }
 
 void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& session,
                                             std::span<const uint8_t> bytes) {
+  {
+    std::lock_guard lock(session->mutex);
+    if (session->closed) {
+      return;
+    }
+    session->lastActivityAt = Clock::now();
+  }
   if (bytes.empty()) {
     return;
   }
@@ -1017,6 +1144,9 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
     ipcPose.mobuOpticalColMajor = mobu.opticalColMajor;
     {
       std::lock_guard lock(hudMutex_);
+      if (session->closed) {
+        return;
+      }
       if (hudRenderer_) {
         if (touchOwner_ && *touchOwner_ != session->playerId) {
           hudRenderer_->cancelAllTouches();
@@ -1110,6 +1240,9 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
     }
     {
       std::lock_guard lock(hudMutex_);
+      if (session->closed) {
+        return;
+      }
       const auto holder = sessionState_.transformHolder();
       if (hudRenderer_ && holder == session->playerId && touchOwner_ && touchOwner_ != holder) {
         hudRenderer_->cancelAllTouches();
@@ -1180,53 +1313,33 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
   }
 }
 
-void GatewayServer::cleanupPeer(uint64_t playerId) {
-  std::shared_ptr<PeerSession> sess;
+void GatewayServer::cleanupPeer(uint64_t playerId, CleanupReason reason) {
+  SessionState::DisconnectEffects effects;
   {
     std::lock_guard lock(sessionsMutex_);
     auto it = sessions_.find(playerId);
     if (it == sessions_.end()) {
       return;
     }
-    sess = it->second;
+    const auto& sess = it->second;
+    std::lock_guard peerLock(sess->mutex);
+    if (reason == CleanupReason::Watchdog && !sess->expired(config_, Clock::now())) {
+      return;
+    }
+    if (reason == CleanupReason::StaleSibling) {
+      const bool stale = sess->iceState == IceState::Disconnected || !sess->ws || !sess->ws->isOpen() ||
+                         (sess->dcWasOpen && (!sess->dc || !sess->dc->isOpen()));
+      if (!stale) {
+        return;
+      }
+    }
+    sess->closed = true;
+    sess->subscribed = false;
+    effects = sessionState_.onPlayerDisconnected(playerId);
+    retiredPeers_.push_back(sess);
     sessions_.erase(it);
   }
   releaseHudInput(playerId);
-
-  if (sess) {
-    std::lock_guard lock(sess->mutex);
-    sess->closed = true;
-    if (sess->dc) {
-      try {
-        sess->dc->close();
-      } catch (...) {
-      }
-      sess->dc.reset();
-    }
-    if (sess->videoTrack) {
-      try {
-        sess->videoTrack->close();
-      } catch (...) {
-      }
-      sess->videoTrack.reset();
-    }
-    if (sess->pc) {
-      try {
-        sess->pc->close();
-      } catch (...) {
-      }
-      sess->pc.reset();
-    }
-    if (sess->ws) {
-      try {
-        sess->ws->close();
-      } catch (...) {
-      }
-      sess->ws.reset();
-    }
-  }
-
-  const auto effects = sessionState_.onPlayerDisconnected(playerId);
   if (effects.promotedTransformHolder.has_value()) {
     std::shared_ptr<PeerSession> target;
     {
@@ -1251,14 +1364,32 @@ void GatewayServer::cleanupPeer(uint64_t playerId) {
       }
     }
     if (target) {
-      target->ownsQuality = true;
       sendDcBinary(target, buildQualityControlOwnership(true));
     }
   }
 }
 
+void GatewayServer::closeRetiredPeers() {
+  std::vector<std::shared_ptr<PeerSession>> retired;
+  {
+    std::lock_guard lock(sessionsMutex_);
+    retired.swap(retiredPeers_);
+  }
+  // Detach and drain callbacks off their RTC threads and outside application locks.
+  for (const auto& session : retired) {
+    session->ws->resetCallbacks();
+    session->closeSubscription();
+    session->ws->close();
+  }
+}
+
 void GatewayServer::requestKeyFrame() noexcept {
   forceKeyFrame_.store(true, std::memory_order_release);
+}
+
+void GatewayServer::refreshPeerStream() {
+  requestKeyFrame();
+  controlServer_.sendJson(makeIpcJson(ipc::RequestState{}));
 }
 
 void GatewayServer::requestResolutionChange(uint32_t width, uint32_t height) {
@@ -1279,6 +1410,7 @@ void GatewayServer::videoPumpLoop() {
   auto nextFrameTime = clock::now();
   SharedFrameReader reader(config_.frameShm);
   std::string_view lastSource;
+  uint32_t lastGeneration = 0;
   bool dxgiUnavailable = false;
   bool encoderReady = true;
   auto nextControlTick = startTime;
@@ -1355,9 +1487,10 @@ void GatewayServer::videoPumpLoop() {
     } else if (config_.source == VideoSource::Mobu) {
       source = "Waiting for Mobu";
     }
-    if (source != lastSource) {
+    if (source != lastSource || (live && reader.generation() != lastGeneration)) {
       logLine(std::format("[Video] Source: {}", source));
       lastSource = source;
+      lastGeneration = reader.generation();
       requestKeyFrame();
     }
     const uint32_t width = live ? clampEvenDimension(live->width) : patternSource_.width();
@@ -1452,24 +1585,20 @@ void GatewayServer::videoPumpLoop() {
 
 void GatewayServer::oneHzTimerLoop() {
   using clock = std::chrono::steady_clock;
-  auto nextTick = clock::now() + std::chrono::seconds(1);
+  using namespace std::chrono_literals;
+  auto nextSweep = clock::now() + 500ms;
+  auto nextResponse = nextSweep + 500ms;
 
   while (running_.load(std::memory_order_acquire)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::this_thread::sleep_until(nextSweep);
     if (!running_.load(std::memory_order_acquire)) {
       break;
     }
     const auto now = clock::now();
-    if (now < nextTick) {
-      continue;
+    nextSweep += 500ms;
+    if (nextSweep <= now) {
+      nextSweep = now + 500ms;
     }
-    nextTick += std::chrono::seconds(1);
-    if (nextTick < now) {
-      nextTick = now + std::chrono::seconds(1);
-    }
-
-    const uint64_t count = sessionState_.takeArKitEventCountAndReset();
-    const auto packet = buildResponseArkCountMessage(count);
 
     std::vector<std::shared_ptr<PeerSession>> targets;
     {
@@ -1478,9 +1607,20 @@ void GatewayServer::oneHzTimerLoop() {
         targets.push_back(sess);
       }
     }
-    for (const auto& sess : targets) {
-      sendDcBinary(sess, packet);
+    if (now >= nextResponse) {
+      const auto packet = buildResponseArkCountMessage(sessionState_.takeArKitEventCountAndReset());
+      for (const auto& sess : targets) {
+        sendDcBinary(sess, packet);
+      }
+      nextResponse += 1s;
+      if (nextResponse <= now) {
+        nextResponse = now + 1s;
+      }
     }
+    for (const auto& sess : targets) {
+      cleanupPeer(sess->playerId, CleanupReason::Watchdog);
+    }
+    closeRetiredPeers();
   }
 }
 

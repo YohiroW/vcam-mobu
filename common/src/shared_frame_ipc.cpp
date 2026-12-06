@@ -54,9 +54,11 @@ struct Mapping {
 class FrameLock {
 public:
   FrameLock(HANDLE mutex, DWORD timeout) : mutex_(mutex), result_(WaitForSingleObject(mutex, timeout)) {}
-  ~FrameLock() {
+  ~FrameLock() { unlock(); }
+  void unlock() {
     if (locked()) {
       ReleaseMutex(mutex_);
+      result_ = WAIT_FAILED;
     }
   }
   bool locked() const { return result_ == WAIT_OBJECT_0 || result_ == WAIT_ABANDONED; }
@@ -104,8 +106,22 @@ struct SharedFrameWriter::Impl {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Query> fence;
 
-  void configure(FrameTransport kind, uint32_t width, uint32_t height, uint32_t count) {
-    ++ctrl->generation;
+  uint32_t nextGeneration() const {
+    // A new named mapping can start at zero even while a reader remembers an
+    // abandoned ring from this process. Existing mappings may come from another PID.
+    static std::atomic<uint32_t> last{};
+    auto previous = last.load(std::memory_order_relaxed);
+    uint32_t next;
+    do {
+      next = std::max(previous, ctrl->generation) + 1;
+      if (next == 0) {
+        next = 1;
+      }
+    } while (!last.compare_exchange_weak(previous, next, std::memory_order_relaxed));
+    return next;
+  }
+  void configure(uint32_t generation, FrameTransport kind, uint32_t width, uint32_t height, uint32_t count) {
+    ctrl->generation = generation;
     ctrl->transportKind = kind;
     ctrl->width = width;
     ctrl->height = height;
@@ -212,7 +228,8 @@ bool SharedFrameWriter::configureDxgi(std::span<ID3D11Texture2D* const> sharedSl
   if (!lock.locked()) {
     return false;
   }
-  impl_->configure(FrameTransport::DxgiSharedHandle, width, height, static_cast<uint32_t>(sharedSlots.size()));
+  impl_->configure(impl_->nextGeneration(), FrameTransport::DxgiSharedHandle, width, height,
+                   static_cast<uint32_t>(sharedSlots.size()));
   std::ranges::copy(handles, impl_->ctrl->dxgiHandles);
   impl_->pixels = {};
   impl_->slots = {};
@@ -267,12 +284,13 @@ bool SharedFrameWriter::publishBgra(uint32_t width, uint32_t height, uint32_t st
     if (impl_->name == kDefaultFrameShm) {
       prefix = R"(Local\UnrealVCamMobu_PixelShm_)";
     }
-    const std::string name = prefix + std::to_string(ctrl.generation + 1);
+    const auto generation = impl_->nextGeneration();
+    const std::string name = prefix + std::to_string(generation);
     Mapping next;
     if (name.size() >= sizeof(ctrl.pixelShmName) || !next.create(name, 2 * slotBytes)) {
       return false;
     }
-    impl_->configure(FrameTransport::ShmBgraRing, width, height, 2);
+    impl_->configure(generation, FrameTransport::ShmBgraRing, width, height, 2);
     std::memcpy(ctrl.pixelShmName, name.c_str(), name.size() + 1);
     impl_->pixels = std::move(next);
     impl_->slots = {};
@@ -303,7 +321,30 @@ struct SharedFrameReader::Impl {
   uint32_t generation{};
   int64_t timestamp{};
   uint64_t lastTick{};
-  std::optional<uint32_t> abandonedGeneration;
+  struct ProducerGeneration {
+    uint32_t producerPid, generation;
+    bool operator==(const ProducerGeneration&) const = default;
+  };
+  std::optional<ProducerGeneration> abandonedGeneration;
+
+  void clearFrame() {
+    frame = {};
+    pixels = {};
+    slots = {};
+    cannotOpenSlot = {};
+    fence.Reset();
+    lastTick = 0;
+  }
+
+  void detach(FrameLock& lock) {
+    clearFrame();
+    transport = FrameTransport::None;
+    generation = 0;
+    timestamp = 0;
+    mapping = {};
+    lock.unlock();
+    mutex.reset();
+  }
 
   FrameStatus copyDxgi(const FrameControl& ctrl, uint32_t slot, ID3D11DeviceContext* context) {
     if (cannotOpenSlot[slot]) {
@@ -368,6 +409,7 @@ FrameStatus SharedFrameReader::poll(ID3D11Device* device, ID3D11DeviceContext* c
   if (!s.mutex) {
     s.mutex.reset(OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, (s.name + "_Mutex").c_str()));
     if (!s.mutex) {
+      s.abandonedGeneration.reset();
       return FrameStatus::Absent;
     }
   }
@@ -382,23 +424,30 @@ FrameStatus SharedFrameReader::poll(ID3D11Device* device, ID3D11DeviceContext* c
     return FrameStatus::Absent;
   }
   const auto& ctrl = *static_cast<const FrameControl*>(s.mapping.view.get());
+  const Impl::ProducerGeneration generation{ctrl.producerPid, ctrl.generation};
   if (lock.abandoned()) {
-    s.abandonedGeneration = ctrl.generation;
-    s.lastTick = 0;
+    s.abandonedGeneration = generation;
   }
-  if (s.abandonedGeneration == ctrl.generation) {
+  if (s.abandonedGeneration == generation) {
+    s.detach(lock);
     return FrameStatus::Invalid;
   }
+  s.abandonedGeneration.reset();
   if (ctrl.magic != kFrameMagic || ctrl.version != 1) {
     return FrameStatus::Invalid;
   }
   const uint64_t seq = ctrl.frameSeq;
-  if (ctrl.transportKind == FrameTransport::None || seq == 0) {
+  if (ctrl.transportKind == FrameTransport::None) {
+    s.detach(lock);
+    return FrameStatus::Absent;
+  }
+  if (seq == 0) {
     s.lastTick = 0;
     return FrameStatus::Absent;
   }
   const uint64_t tick = ctrl.lastPublishTickMs;
   if (GetTickCount64() - tick > kStaleFrameMs) {
+    s.detach(lock);
     return FrameStatus::Stale;
   }
   const uint32_t slot = ctrl.activeSlot;
@@ -408,13 +457,7 @@ FrameStatus SharedFrameReader::poll(ID3D11Device* device, ID3D11DeviceContext* c
     return FrameStatus::Invalid;
   }
   if (s.device.Get() != device || s.generation != ctrl.generation || s.transport != ctrl.transportKind) {
-    s.abandonedGeneration.reset();
-    s.frame = {};
-    s.pixels = {};
-    s.slots = {};
-    s.cannotOpenSlot = {};
-    s.fence.Reset();
-    s.lastTick = 0;
+    s.clearFrame();
     s.device = device;
     s.generation = ctrl.generation;
     s.transport = ctrl.transportKind;

@@ -6,7 +6,7 @@ namespace vcam {
 
 bool SessionState::onPlayerConnected(uint64_t playerId) {
   std::lock_guard lock(mutex_);
-  if (std::ranges::find(connectedPlayers_, playerId) == connectedPlayers_.end()) {
+  if (!isConnectedLocked(playerId)) {
     connectedPlayers_.push_back(playerId);
   }
   if (!qualityOwner_.has_value()) {
@@ -27,7 +27,7 @@ SessionState::DisconnectEffects SessionState::onPlayerDisconnected(uint64_t play
     while (!transformQueue_.empty()) {
       const uint64_t nextHolder = transformQueue_.front();
       transformQueue_.pop_front();
-      if (std::ranges::find(connectedPlayers_, nextHolder) != connectedPlayers_.end()) {
+      if (isConnectedLocked(nextHolder)) {
         transformHolder_ = nextHolder;
         effects.promotedTransformHolder = TransformGrantNotification{nextHolder, true};
         break;
@@ -49,6 +49,9 @@ SessionState::DisconnectEffects SessionState::onPlayerDisconnected(uint64_t play
 std::vector<TransformGrantNotification> SessionState::requestTransformControl(uint64_t playerId, bool force) {
   std::lock_guard lock(mutex_);
   std::vector<TransformGrantNotification> notifications;
+  if (!isConnectedLocked(playerId)) {
+    return notifications;
+  }
 
   if (!transformHolder_.has_value()) {
     transformHolder_ = playerId;
@@ -80,6 +83,9 @@ std::vector<TransformGrantNotification> SessionState::requestTransformControl(ui
 
 bool SessionState::onImplicitArKitTransform(uint64_t playerId) {
   std::lock_guard lock(mutex_);
+  if (!isConnectedLocked(playerId)) {
+    return false;
+  }
   if (!transformHolder_.has_value()) {
     transformHolder_ = playerId;
     eraseFromQueueLocked(playerId);
@@ -121,6 +127,10 @@ std::vector<uint64_t> SessionState::queuedTransformRequesters() const {
 
 void SessionState::eraseFromQueueLocked(uint64_t playerId) {
   std::erase(transformQueue_, playerId);
+}
+
+bool SessionState::isConnectedLocked(uint64_t playerId) const {
+  return std::ranges::find(connectedPlayers_, playerId) != connectedPlayers_.end();
 }
 
 } // namespace vcam

@@ -67,6 +67,10 @@ private:
 // IPC v1 JSON bodies. makeIpcJson adds the type discriminator. Use json.get<T>()
 // after dispatching on type. overrideTake is a take name (empty keeps the current take).
 namespace ipc {
+struct Heartbeat {
+  static constexpr auto type = "heartbeat";
+  uint64_t seq{};
+};
 struct SetResolution {
   static constexpr auto type = "setResolution";
   uint32_t width{}, height{};
@@ -148,6 +152,7 @@ struct FrameReady {
   std::string shmName;
   uint32_t generation{};
 };
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Heartbeat, seq)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetResolution, width, height)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetCameraParams, focalLengthMm, filmWidthMm, filmHeightMm, focusDistance, aperture)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetModifiers, axisScale, posCutoff, rotCutoff, killRoll, hold, zeroOut)
@@ -204,6 +209,7 @@ public:
 class MobuStatePublisher {
 public:
   using Clock = std::chrono::steady_clock;
+  void reset() noexcept;
   template<class ReadState>
   bool poll(TcpJsonChannel& channel, Clock::time_point now, bool dirty, ReadState readState) {
     if (!dirty && now < nextSample_) {

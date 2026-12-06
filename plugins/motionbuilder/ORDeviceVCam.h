@@ -103,7 +103,7 @@ private:
   FBCamera* configuredCamera_{};
   int configuredWidth_{}, configuredHeight_{};
   bool hasSequence_{}, zeroLevel_{};
-  std::atomic_bool active_{}, zeroRequested_{}, resetStream_{};
+  std::atomic_bool active_{}, zeroRequested_{}, resetStream_{}, resumeStream_{};
 
   std::mutex captureMutex_;
   std::atomic_flag rendering_ = ATOMIC_FLAG_INIT;
