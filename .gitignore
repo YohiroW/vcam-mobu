@@ -1,0 +1,27 @@
+# Build directories
+build/
+build-*/
+out/
+.vs/
+.cache/
+CMakeUserPresets.json
+compile_commands.json
+
+# Build artifacts & logs
+*.user
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+*.o
+*.exe
+*.dll
+*.log
+*.tmp
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

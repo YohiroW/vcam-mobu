@@ -1,0 +1,376 @@
+#include "vcam/camera_modifiers.hpp"
+#include "vcam/ipc_protocol.hpp"
+#include "vcam/shared_frame_ipc.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <mutex>
+#include <numbers>
+#include <source_location>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using namespace vcam;
+using namespace std::chrono_literals;
+using Microsoft::WRL::ComPtr;
+constexpr double dt = 1.0 / 60;
+
+void require(bool ok, std::string_view what, std::source_location loc = std::source_location::current()) {
+  if (!ok) {
+    throw std::runtime_error(std::format("line {}: {}", loc.line(), what));
+  }
+}
+
+template<class F> void eventually(F condition, std::string_view what) {
+  const auto until = std::chrono::steady_clock::now() + 4s;
+  while (!condition()) {
+    require(std::chrono::steady_clock::now() < until, what);
+    std::this_thread::sleep_for(5ms);
+  }
+}
+
+template<class T> bool closeEnough(const T& a, const T& b, double tolerance = 1e-5) {
+  return std::ranges::equal(a, b, [=](double x, double y) { return std::abs(x - y) < tolerance; });
+}
+
+IpcPosePacket samplePose() {
+  IpcPosePacket p;
+  p.flags = kHasControl | kHold | kKillRoll | kZeroOutPulse;
+  p.seq = 0x8877665544332211ull;
+  p.timestampSec = 1.25;
+  for (size_t i = 0; i < 16; ++i) {
+    p.ueMatrixRowMajor[i] = static_cast<float>(i) + 0.5f;
+    p.mobuOpticalColMajor[i] = -p.ueMatrixRowMajor[i];
+  }
+  p.axisScale = {2, -1, 0};
+  p.posCutoff = 1.5f;
+  p.rotCutoff = 2.25f;
+  p.joystickMove = {0, 1, 0.75f};
+  p.joystickLook = {-1, 0.5f};
+  return p;
+}
+
+void packetCodec() {
+  auto bytes = serializePosePacket(samplePose());
+  require(bytes.size() == 192 && std::memcmp(bytes.data(), "VCMP\1\0\17\0", 8) == 0,
+          "v1 wire header");
+  require(bytes[8] == 0x11 && bytes[15] == 0x88 && bytes[23] == 0x3f &&
+          bytes[27] == 0x3f && bytes[91] == 0xbf && bytes[191] == 0x3f, "fixed LE offsets");
+  const auto decoded = deserializePosePacket(bytes);
+  require(decoded && serializePosePacket(*decoded) == bytes, "complete packet round trip");
+  require(!deserializePosePacket(std::span(bytes).first(191)), "reject truncated packet");
+  std::array<uint8_t, 193> extra{};
+  std::ranges::copy(bytes, extra.begin());
+  require(!deserializePosePacket(extra), "reject trailing byte");
+  for (size_t field : {0, 4, 7}) {
+    auto corrupt = bytes;
+    corrupt[field] ^= 0xff;
+    require(!deserializePosePacket(corrupt), "reject invalid magic/version/flags");
+  }
+  auto invalid = samplePose();
+  invalid.mobuOpticalColMajor[4] = std::numeric_limits<float>::quiet_NaN();
+  require(!deserializePosePacket(serializePosePacket(invalid)), "reject nonfinite pose");
+}
+
+void filters() {
+  OneEuroFilter3D pos;
+  pos.filter({}, dt);
+  const PositionCm target{100, -50, 25};
+  auto step = pos.filter(target, dt);
+  require(step[0] > 0 && step[0] < 100 && step[1] < 0 && step[1] > -50, "smooth position step");
+  OneEuroFilter3D adaptive;
+  adaptive.setParams(1, 1);
+  adaptive.filter({}, dt);
+  require(adaptive.filter(target, dt)[0] > step[0], "beta increases position response");
+  for (int i = 0; i < 240; ++i) {
+    step = pos.filter(target, dt);
+  }
+  require(closeEnough(step, target), "position converges");
+  pos.setParams(0, 10);
+  require(pos.filter({}, dt) == PositionCm{}, "position pass-through");
+  pos.setParams(0.1, 0);
+  pos.reset();
+  require(pos.filter(target, dt) == target, "position reset");
+
+  const double s = std::sqrt(0.5);
+  const Quaternion yaw{0, s, 0, s};
+  OneEuroQuatFilter rot;
+  rot.filter(kIdentityQuat, dt);
+  auto q = rot.filter(yaw, dt);
+  require(q[1] > 0 && q[1] < s && std::abs(std::hypot(q[1], q[3]) - 1) < 1e-12, "unit SLERP step");
+  for (int i = 0; i < 180; ++i) {
+    q = rot.filter(yaw, dt);
+  }
+  require(closeEnough(q, yaw), "rotation converges");
+  require(closeEnough(rot.filter({0, -s, 0, -s}, dt), q), "antipodal continuity");
+  rot.setParams(0, 2);
+  require(closeEnough(rot.filter(kIdentityQuat, dt), kIdentityQuat), "rotation pass-through");
+  rot.reset();
+  rot.setParams(1, 0);
+  const double half = 179 * std::numbers::pi / 360;
+  rot.filter({0, std::sin(half), 0, std::cos(half)}, dt);
+  q = rot.filter({0, -std::sin(half), 0, std::cos(half)}, dt);
+  require(q[1] > 0.999 && q[3] < std::cos(half), "short arc through 180 degrees");
+}
+
+void modifiers() {
+  CameraModifierChain chain;
+  const double s = std::sqrt(0.5);
+  const Quaternion yaw{0, s, 0, s};
+  const PositionCm origin{12, 3, -40};
+  require(closeEnough(chain.apply(origin, yaw, dt).positionCm, origin), "absolute pose before zero");
+  chain.triggerZeroOut();
+  auto pose = chain.apply(origin, yaw, dt);
+  require(closeEnough(pose.positionCm, PositionCm{}) && closeEnough(pose.orientation, kIdentityQuat), "zero heading and position");
+  chain.params.axisScale = {2, 0.5, -1};
+  pose = chain.apply({13, 5, -43}, yaw, dt);
+  require(closeEnough(pose.positionCm, PositionCm{6, 1, -1}), "scale stage-relative axes");
+  require(closeEnough(pose.opticalColMajor, std::array<float,16>{1,0,0,0, 0,1,0,0, 0,0,1,0, 6,1,-1,1}),
+          "optical matrix columns and translation");
+  const Quaternion roll{0, 0, s, s};
+  chain.params.posMinCutoff = chain.params.rotMinCutoff = 0.5;
+  const auto frozen = chain.apply({15, 4, -45}, roll, dt);
+  chain.setHold(true);
+  for (int i = 0; i < 5; ++i) {
+    pose = chain.apply({55, 3, 42}, yaw, dt);
+    require(pose.opticalColMajor == frozen.opticalColMajor, "clutch freezes filtered output");
+  }
+  chain.setHold(false);
+  pose = chain.apply({90, 22, 42}, kIdentityQuat, dt);
+  require(closeEnough(pose.opticalColMajor, frozen.opticalColMajor), "jump-free release with filter lag");
+  pose = chain.apply({91, 23, 44}, roll, dt);
+  require(!closeEnough(pose.positionCm, frozen.positionCm) && !closeEnough(pose.orientation, frozen.orientation), "clutch resumes");
+
+  CameraModifierChain horizon;
+  // yaw(45) * pitch(30) * roll(60) in optical camera space.
+  const Quaternion tilted{0.39190384, 0.20056212, 0.36042341, 0.82236317};
+  const auto before = horizon.apply({}, tilted, dt);
+  horizon.params.killRoll = true;
+  const auto after = horizon.apply({}, tilted, dt);
+  for (size_t i = 8; i < 11; ++i) {
+    require(std::abs(before.opticalColMajor[i] - after.opticalColMajor[i]) < 1e-5, "kill roll preserves forward");
+  }
+  require(std::abs(after.opticalColMajor[1]) < 1e-6 && after.opticalColMajor[5] > 0 &&
+          std::abs(before.opticalColMajor[1]) > 0.1, "kill roll levels against world +Y");
+}
+
+void udp() {
+  UdpPoseReceiver receiver;
+  UdpPoseSender sender;
+  require(receiver.open(0) && sender.open(receiver.port()), "open loopback UDP endpoints");
+  require(!receiver.tryReceive(), "empty UDP receive is nonblocking");
+  const auto pose = samplePose();
+  require(sender.send(pose), "send UDP");
+  std::optional<IpcPosePacket> received;
+  eventually([&] { received = receiver.tryReceive(); return received.has_value(); }, "receive UDP");
+  require(serializePosePacket(*received) == serializePosePacket(pose), "UDP payload");
+}
+
+struct Inbox {
+  std::mutex mutex;
+  std::vector<nlohmann::json> messages;
+  std::atomic<int> connects{}, disconnects{};
+  JsonCallbacks callbacks() {
+    return {
+      [this](const nlohmann::json& j) {
+        std::lock_guard lock(mutex);
+        messages.push_back(j);
+      },
+      [this](bool up) {
+        if (up) {
+          ++connects;
+        } else {
+          ++disconnects;
+        }
+      }
+    };
+  }
+  bool has(const nlohmann::json& message) {
+    std::lock_guard lock(mutex);
+    return std::ranges::find(messages, message) != messages.end();
+  }
+};
+
+void tcp() {
+  Inbox gateway, dcc;
+  TcpJsonServer server;
+  TcpJsonClient client;
+  require(server.start(0, gateway.callbacks()), "listen on ephemeral TCP port");
+  const auto port = server.port();
+  require(!server.sendJson(makeIpcJson(ipc::RequestState{})), "no stale queue without a client");
+  require(client.start(port, dcc.callbacks()), "start reconnecting client");
+  eventually([&] { return gateway.connects == 1 && dcc.connects == 1; }, "initial connection");
+  ipc::MobuState state;
+  state.cameraName = "Cámara\nB";
+  state.takeName = std::string(12000, 'T');
+  const auto report = makeIpcJson(state);
+  require(client.sendJson(report), "send multi-buffer mobuState");
+  const auto resolution = makeIpcJson(ipc::SetResolution{1920, 1080});
+  const auto lens = makeIpcJson(ipc::SetCameraParams{35, 36, 24, 300, 2.8});
+  const auto mods = makeIpcJson(ipc::SetModifiers{{2, 1, 1}, 1, 2, true, false, true});
+  const auto play = makeIpcJson(ipc::Transport{"play", 42, "A"});
+  require(server.sendJson(resolution) && server.sendJson(lens) && server.sendJson(mods) && server.sendJson(play),
+          "send consecutive NDJSON commands");
+  eventually([&] { return gateway.has(report) && dcc.has(resolution) && dcc.has(lens) &&
+                          dcc.has(mods) && dcc.has(play); }, "both directions and message framing");
+  server.stop();
+  eventually([&] { return dcc.disconnects == 1 && gateway.disconnects == 1; }, "disconnect callbacks");
+  require(!client.sendJson(report), "disconnected send");
+  require(server.start(port, gateway.callbacks()), "restart listener on same port");
+  eventually([&] { return gateway.connects == 2 && dcc.connects == 2; }, "automatic client reconnect");
+  const auto ready = makeIpcJson(ipc::FrameReady{"Local\\test", 3});
+  require(client.sendJson(ready), "send frameReady after reconnect");
+  eventually([&] { return gateway.has(ready); }, "receive after reconnect");
+  client.stop();
+  eventually([&] { return gateway.disconnects == 2; }, "server observes DCC restart");
+  require(client.start(port, dcc.callbacks()), "restart DCC");
+  eventually([&] { return gateway.connects == 3; }, "server accepts replacement client");
+}
+
+struct Graphics {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  explicit Graphics(D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_HARDWARE) {
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, driver, nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)),
+            "create D3D11 device");
+  }
+  ComPtr<ID3D11Texture2D> texture(uint32_t width, uint32_t height, bool shared) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (shared) {
+      desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    }
+    ComPtr<ID3D11Texture2D> result;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &result)), "create BGRA texture");
+    return result;
+  }
+  std::vector<uint8_t> readback(const BgraFrame& frame) {
+    D3D11_TEXTURE2D_DESC desc{};
+    frame.gpuTexture->GetDesc(&desc);
+    require(desc.MiscFlags == 0 && desc.Width == frame.width && desc.Height == frame.height, "owned texture");
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)), "create readback staging");
+    context->CopyResource(staging.Get(), frame.gpuTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map readback staging");
+    const size_t stride = frame.width * 4;
+    std::vector<uint8_t> bytes(stride * frame.height);
+    for (size_t y = 0; y < frame.height; ++y) {
+      std::memcpy(bytes.data() + y * stride, static_cast<uint8_t*>(mapped.pData) + y * mapped.RowPitch, stride);
+    }
+    context->Unmap(staging.Get(), 0);
+    return bytes;
+  }
+};
+
+std::vector<uint8_t> pattern(uint32_t width, uint32_t height, int frame) {
+  std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    pixels[i] = static_cast<uint8_t>(17 * i + i / 31 + frame * 51);
+  }
+  return pixels;
+}
+
+void sharedFrames() {
+  Graphics producer, consumer;
+  const std::string name = std::format("Local\\VCamTest_{}_{}", GetCurrentProcessId(), GetTickCount64());
+  SharedFrameReader reader(name);
+  Graphics otherAdapter(D3D_DRIVER_TYPE_WARP);
+  SharedFrameReader otherReader(name);
+  auto poll = [&] { return reader.poll(consumer.device.Get(), consumer.context.Get()); };
+  require(poll() == FrameStatus::Absent, "reader can start before producer");
+  SharedFrameWriter writer, duplicate;
+  require(writer.open(name) && !duplicate.open(name), "single frame producer");
+  uint32_t generation = writer.generation();
+  for (uint32_t width : {37u, 81u}) {
+    const uint32_t height = width + 2;
+    auto slot0 = producer.texture(width, height, true);
+    auto slot1 = producer.texture(width, height, true);
+    auto slot2 = producer.texture(width, height, true);
+    auto src = producer.texture(width, height, false);
+    std::array slots{slot0.Get(), slot1.Get(), slot2.Get()};
+    require(writer.configureDxgi(slots) && writer.generation() > generation, "DXGI generation");
+    generation = writer.generation();
+    require(poll() == FrameStatus::Absent, "configured ring waits for its first publish");
+    for (int i = 0; i < 5; ++i) {
+      const auto pixels = pattern(width, height, i);
+      producer.context->UpdateSubresource(src.Get(), 0, nullptr, pixels.data(), width * 4, 0);
+      require(writer.publishDxgi(producer.context.Get(), src.Get(), i * 100), "publish GPU frame");
+      require(poll() == FrameStatus::Fresh && reader.generation() == generation &&
+              reader.transport() == FrameTransport::DxgiSharedHandle, "open/read DXGI generation");
+      require(!reader.frame().cpuBgraData && reader.timestampHns() == i * 100 &&
+              reader.frame().frameIndex == static_cast<uint64_t>(i + 1), "DXGI metadata");
+      require(consumer.readback(reader.frame()) == pixels, "cross-device GPU copy matches all pixels");
+      require(poll() == FrameStatus::Unchanged, "duplicate sequence");
+    }
+  }
+  for (uint32_t width : {65u, 99u}) {
+    if (width == 65) {
+      const auto status = otherReader.poll(otherAdapter.device.Get(), otherAdapter.context.Get());
+      require(status == FrameStatus::DxgiUnavailable || status == FrameStatus::Fresh,
+              "different adapter reports DXGI interoperability");
+    }
+    const uint32_t height = width + 1;
+    const size_t rowBytes = width * 4;
+    const uint32_t stride = width * 4 + 12;
+    for (int i = 0; i < 4; ++i) {
+      const auto pixels = pattern(width, height, i);
+      std::vector<uint8_t> padded(static_cast<size_t>(height) * stride);
+      for (size_t y = 0; y < height; ++y) {
+        std::memcpy(padded.data() + y * stride, pixels.data() + y * rowBytes, rowBytes);
+      }
+      require(writer.publishBgra(width, height, stride, padded, i * 100), "publish padded SHM frame");
+      require(poll() == FrameStatus::Fresh && reader.transport() == FrameTransport::ShmBgraRing,
+              "SHM transport switch/read");
+      if (i == 0) {
+        require(writer.generation() > generation, "SHM resize generation");
+        generation = writer.generation();
+      }
+      const auto& frame = reader.frame();
+      require(reader.generation() == generation && frame.cpuStrideBytes == rowBytes &&
+              frame.cpuBgraData && std::memcmp(frame.cpuBgraData, pixels.data(), pixels.size()) == 0,
+              "SHM CPU view matches all pixels");
+      require(consumer.readback(frame) == pixels, "SHM GPU upload matches all pixels");
+      require(otherReader.poll(otherAdapter.device.Get(), otherAdapter.context.Get()) == FrameStatus::Fresh &&
+              otherAdapter.readback(otherReader.frame()) == pixels, "SHM fallback works on the other adapter");
+    }
+  }
+  require(!writer.publishBgra(99, 100, 396, {}, 0), "short SHM payload rejected");
+  require(poll() == FrameStatus::Unchanged, "failed publish preserves previous frame");
+  std::this_thread::sleep_for(std::chrono::milliseconds(kStaleFrameMs + 50));
+  require(poll() == FrameStatus::Stale, "unchanged sequence becomes stale");
+  writer.close();
+  require(poll() == FrameStatus::Absent, "producer shutdown");
+  require(writer.open(name) && writer.publishBgra(4, 4, 16, pattern(4, 4, 1), 99), "restart producer");
+  require(poll() == FrameStatus::Fresh && reader.generation() > generation && reader.timestampHns() == 99,
+          "reader recovers across producer restart");
+}
+} // namespace
+
+int main() {
+  try {
+    packetCodec();
+    filters();
+    modifiers();
+    udp();
+    tcp();
+    sharedFrames();
+    std::cout << "PASS: pose wire, filters, modifiers, UDP, TCP reconnect, DXGI and SHM frames\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+  }
+}

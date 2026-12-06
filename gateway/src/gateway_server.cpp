@@ -1,0 +1,1184 @@
+#include "vcam/gateway_server.hpp"
+
+#include <rtc/rtc.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <format>
+#include <iostream>
+#include <sstream>
+#include <variant>
+
+namespace vcam {
+namespace {
+
+bool urlHasOfferToReceiveTrue(const std::optional<std::string>& pathOpt) {
+  if (!pathOpt.has_value()) {
+    return false;
+  }
+  const std::string& path = *pathOpt;
+  const size_t qPos = path.find('?');
+  if (qPos == std::string::npos) {
+    return false;
+  }
+  std::string query = path.substr(qPos + 1);
+  for (char& ch : query) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+
+  size_t start = 0;
+  while (start < query.size()) {
+    size_t amp = query.find('&', start);
+    if (amp == std::string::npos) {
+      amp = query.size();
+    }
+    if (query.compare(start, amp - start, "offertoreceive=true") == 0) {
+      return true;
+    }
+    start = amp + 1;
+  }
+  return false;
+}
+
+std::unordered_map<std::string, int> parseMidMapFromSdp(const std::string& sdp) {
+  std::unordered_map<std::string, int> result;
+  std::istringstream iss(sdp);
+  std::string line;
+  int mIndex = -1;
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.rfind("m=", 0) == 0) {
+      ++mIndex;
+    } else if (mIndex >= 0 && line.rfind("a=mid:", 0) == 0) {
+      result[line.substr(6)] = mIndex;
+    }
+  }
+  return result;
+}
+
+} // namespace
+
+struct GatewayServer::WebRtcHolder {
+  std::unique_ptr<rtc::WebSocketServer> wsServer;
+};
+
+struct GatewayServer::PeerSession {
+  uint64_t playerId{0};
+  std::shared_ptr<rtc::WebSocket> ws;
+  bool offerToReceive{false};
+  std::atomic<bool> subscribed{false};
+  bool ownsQuality{false};
+  bool closed{false};
+
+  std::mutex mutex;
+  std::shared_ptr<rtc::PeerConnection> pc;
+  std::shared_ptr<rtc::Track> videoTrack;
+  std::shared_ptr<rtc::RtpPacketizationConfig> rtpConfig;
+  std::shared_ptr<rtc::DataChannel> dc;
+  bool remoteDescSet{false};
+  std::vector<IceCandidateData> pendingRemoteCandidates;
+  std::unordered_map<std::string, int> midToIndex;
+  std::chrono::steady_clock::time_point streamStart{};
+  bool streamStartInit{false};
+};
+
+GatewayServer::GatewayServer() : webrtc_(std::make_unique<WebRtcHolder>()) {}
+GatewayServer::~GatewayServer() {
+  stop();
+}
+
+void GatewayServer::logLine(const std::string& msg) {
+  std::lock_guard lock(logMutex_);
+  std::cout << msg << '\n' << std::flush;
+}
+
+uint16_t GatewayServer::boundWsPort() const noexcept {
+  if (webrtc_ && webrtc_->wsServer) {
+    return webrtc_->wsServer->port();
+  }
+  return config_.wsPort;
+}
+
+bool GatewayServer::start(const GatewayConfig& config) {
+  stop();
+  {
+    std::lock_guard lock(resizeMutex_);
+    pendingResize_.reset();
+    lastResolution_.reset();
+  }
+  config_ = config;
+  config_.width = clampEvenDimension(config_.width);
+  config_.height = clampEvenDimension(config_.height);
+  config_.fps = std::clamp(config_.fps, 1u, 240u);
+  instanceGuid_ = generateRandomGuid();
+
+  if (!patternSource_.initialize(config_.width, config_.height)) {
+    logLine("[Gateway] Failed to initialize D3D11 test pattern source.");
+    return false;
+  }
+
+  EncoderConfig encCfg{};
+  encCfg.width = config_.width;
+  encCfg.height = config_.height;
+  encCfg.fps = config_.fps;
+  encCfg.bitrateBps = config_.bitrateBps;
+  encCfg.backend = config_.encoderBackend;
+
+  if (!encoder_.initialize(encCfg, patternSource_.device())) {
+    logLine(std::format("[Gateway] Failed to initialize H.264 encoder: {}", encoder_.lastError()));
+    return false;
+  }
+
+  logLine(std::format("[Encoder] Active MFT: '{}' (hw={}, async={}, {}x{}@{}fps, {} bps)",
+                      encoder_.selectedEncoderName(), encoder_.isHardwareAccelerated(),
+                      encoder_.isAsyncMft(), encoder_.width(), encoder_.height(), encoder_.fps(),
+                      config_.bitrateBps));
+
+  rtc::InitLogger(rtc::LogLevel::Warning);
+
+  JsonCallbacks callbacks;
+  callbacks.onConnectionChanged = [this](bool connected) {
+    logLine(connected ? "[IPC] DCC connected" : "[IPC] DCC disconnected");
+    if (connected) {
+      std::lock_guard lock(resizeMutex_);
+      if (lastResolution_) {
+        controlServer_.sendJson(makeIpcJson(*lastResolution_));
+      }
+      controlServer_.sendJson(makeIpcJson(ipc::RequestState{}));
+    }
+  };
+  callbacks.onMessage = [this](const nlohmann::json& message) {
+    if (message.contains("type") && message["type"] == ipc::MobuState::type) {
+      try {
+        const auto state = message.get<ipc::MobuState>();
+        logLine(std::format("[Mobu] camera='{}' take='{}' frame={} playing={} recording={} {} {}x{}",
+                            state.cameraName, state.takeName, state.currentFrame, state.isPlaying,
+                            state.isRecording, state.captureTransport, state.captureWidth, state.captureHeight));
+      } catch (const nlohmann::json::exception&) {
+        logLine("[IPC] Invalid mobuState");
+      }
+    }
+  };
+  if (!poseSender_.open(config_.ipcPosePort) || !controlServer_.start(config_.ipcCtrlPort, std::move(callbacks))) {
+    logLine(std::format("[IPC] Failed to open UDP {} or TCP {} on loopback", config_.ipcPosePort, config_.ipcCtrlPort));
+    stop();
+    return false;
+  }
+
+  try {
+    rtc::WebSocketServer::Configuration wsCfg{};
+    wsCfg.port = config_.wsPort;
+    wsCfg.enableTls = false;
+    webrtc_->wsServer = std::make_unique<rtc::WebSocketServer>(wsCfg);
+  } catch (const std::exception& ex) {
+    logLine(std::format("[WebSocket] Failed to start server on port {}: {}", config_.wsPort,
+                        ex.what()));
+    stop();
+    return false;
+  }
+
+  const uint16_t actualWsPort = webrtc_->wsServer->port();
+  streamReady_.store(true, std::memory_order_release);
+
+  DiscoveryBeaconConfig beaconCfg{};
+  beaconCfg.guid = instanceGuid_;
+  beaconCfg.wsPort = actualWsPort;
+  beaconCfg.friendlyName = config_.friendlyName;
+  beaconCfg.readyFlag = &streamReady_;
+  beaconCfg.logCallback = [this](const std::string& m) { logLine(m); };
+
+  if (!discoveryBeacon_.start(beaconCfg)) {
+    logLine("[Discovery] Warning: UDP 6667 discovery beacon failed to bind; manual IP:port "
+            "connection still works.");
+  } else {
+    std::string adaptersStr;
+    for (const auto& ip : discoveryBeacon_.joinedAdapters()) {
+      if (!adaptersStr.empty()) {
+        adaptersStr += ", ";
+      }
+      adaptersStr += ip;
+    }
+    logLine(std::format("[Discovery] Listening UDP 0.0.0.0:{} (multicast {}), adapters: [{}]",
+                        kDiscoveryPort, kDiscoveryMulticastGroup, adaptersStr));
+  }
+
+  webrtc_->wsServer->onClient([this](std::shared_ptr<rtc::WebSocket> incoming) {
+    if (!running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    auto holder = std::make_shared<std::shared_ptr<rtc::WebSocket>>(std::move(incoming));
+    onWebSocketClient(holder);
+  });
+
+  running_.store(true, std::memory_order_release);
+  videoThread_ = std::thread([this]() { videoPumpLoop(); });
+  timerThread_ = std::thread([this]() { oneHzTimerLoop(); });
+
+  logLine(std::format("[Gateway] Ready! Name='{}', StreamerId='{}', WS Port={}",
+                      config_.friendlyName, config_.streamerId, actualWsPort));
+  return true;
+}
+
+void GatewayServer::stop() {
+  controlServer_.stop();
+  poseSender_.close();
+  if (!running_.exchange(false, std::memory_order_acq_rel)) {
+    discoveryBeacon_.stop();
+    if (webrtc_ && webrtc_->wsServer) {
+      webrtc_->wsServer->stop();
+      webrtc_->wsServer.reset();
+    }
+    encoder_.shutdown();
+    return;
+  }
+
+  streamReady_.store(false, std::memory_order_release);
+  discoveryBeacon_.stop();
+
+  if (videoThread_.joinable()) {
+    videoThread_.join();
+  }
+  if (timerThread_.joinable()) {
+    timerThread_.join();
+  }
+
+  std::vector<std::shared_ptr<PeerSession>> toClose;
+  {
+    std::lock_guard lock(sessionsMutex_);
+    for (auto& [id, sess] : sessions_) {
+      toClose.push_back(sess);
+    }
+    sessions_.clear();
+  }
+
+  for (const auto& sess : toClose) {
+    std::lock_guard pLock(sess->mutex);
+    sess->closed = true;
+    if (sess->dc) {
+      try {
+        sess->dc->close();
+      } catch (...) {
+      }
+      sess->dc.reset();
+    }
+    if (sess->videoTrack) {
+      try {
+        sess->videoTrack->close();
+      } catch (...) {
+      }
+      sess->videoTrack.reset();
+    }
+    if (sess->pc) {
+      try {
+        sess->pc->close();
+      } catch (...) {
+      }
+      sess->pc.reset();
+    }
+    if (sess->ws) {
+      try {
+        sess->ws->close();
+      } catch (...) {
+      }
+      sess->ws.reset();
+    }
+  }
+
+  if (webrtc_ && webrtc_->wsServer) {
+    webrtc_->wsServer->stop();
+    webrtc_->wsServer.reset();
+  }
+
+  encoder_.shutdown();
+}
+
+void GatewayServer::onWebSocketClient(const std::shared_ptr<void>& wsVoid) {
+  if (!wsVoid) {
+    return;
+  }
+  auto wsPtr = *static_cast<const std::shared_ptr<rtc::WebSocket>*>(wsVoid.get());
+  if (!wsPtr) {
+    return;
+  }
+
+  const uint64_t playerId = nextPlayerId_.fetch_add(1, std::memory_order_relaxed);
+  auto session = std::make_shared<PeerSession>();
+  session->playerId = playerId;
+  session->ws = wsPtr;
+
+  {
+    std::lock_guard lock(sessionsMutex_);
+    sessions_[playerId] = session;
+  }
+
+  const std::string remoteAddr = wsPtr->remoteAddress().value_or("unknown");
+  logLine(std::format("[WS] Player {} connected from {}", playerId, remoteAddr));
+
+  std::weak_ptr<PeerSession> weakSess = session;
+
+  auto onOpenAction = [this, weakSess]() {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    s->offerToReceive = urlHasOfferToReceiveTrue(s->ws->path());
+    logLine(std::format("[WS] Player {} handshake open (path='{}', offerToReceive={})",
+                        s->playerId, s->ws->path().value_or("/"), s->offerToReceive));
+
+    nlohmann::json cfgMsg = {
+        {"type", "config"},
+        {"peerConnectionOptions", {{"iceServers", nlohmann::json::array()}}},
+    };
+    sendWsBinaryJson(s, cfgMsg);
+  };
+
+  wsPtr->onMessage([this, weakSess](rtc::message_variant data) {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    std::string text;
+    if (std::holds_alternative<std::string>(data)) {
+      text = std::get<std::string>(data);
+    } else {
+      const auto& bin = std::get<rtc::binary>(data);
+      text.assign(reinterpret_cast<const char*>(bin.data()), bin.size());
+    }
+    handleSignallingText(s, text);
+  });
+
+  wsPtr->onClosed([this, weakSess]() {
+    auto s = weakSess.lock();
+    if (!s) {
+      return;
+    }
+    logLine(std::format("[WS] Player {} disconnected", s->playerId));
+    cleanupPeer(s->playerId);
+  });
+
+  wsPtr->onError([this, weakSess](const std::string& err) {
+    auto s = weakSess.lock();
+    if (!s) {
+      return;
+    }
+    logLine(std::format("[WS] Player {} error: {}", s->playerId, err));
+  });
+
+  if (wsPtr->isOpen()) {
+    onOpenAction();
+  } else {
+    wsPtr->onOpen(std::move(onOpenAction));
+  }
+}
+
+void GatewayServer::sendWsBinaryJson(const std::shared_ptr<PeerSession>& session,
+                                     const nlohmann::json& j) {
+  if (!session || !session->ws || !session->ws->isOpen()) {
+    return;
+  }
+  const std::string utf8 = j.dump();
+  try {
+    // CRITICAL: Flutter Unreal VCam expects server->phone signalling JSON in binary WebSocket frames (opcode 0x2).
+    session->ws->send(reinterpret_cast<const rtc::byte*>(utf8.data()), utf8.size());
+  } catch (const std::exception& ex) {
+    logLine(std::format("[WS] Send failed for player {}: {}", session->playerId, ex.what()));
+  }
+}
+
+void GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
+                                 const std::vector<uint8_t>& bytes) {
+  std::shared_ptr<rtc::DataChannel> dc;
+  {
+    std::lock_guard lock(session->mutex);
+    dc = session->dc;
+  }
+  if (!dc || !dc->isOpen()) {
+    return;
+  }
+  try {
+    dc->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
+  } catch (...) {
+  }
+}
+
+void GatewayServer::handleSignallingText(const std::shared_ptr<PeerSession>& session,
+                                         const std::string& text) {
+  nlohmann::json msg;
+  try {
+    msg = nlohmann::json::parse(text);
+  } catch (...) {
+    logLine(std::format("[WS] Player {} sent invalid JSON: {}", session->playerId, text));
+    return;
+  }
+
+  if (!msg.is_object() || !msg.contains("type") || !msg.at("type").is_string()) {
+    return;
+  }
+
+  const std::string type = msg.at("type").get<std::string>();
+
+  if (type == "listStreamers") {
+    nlohmann::json reply = {
+        {"type", "streamerList"},
+        {"ids", nlohmann::json::array({config_.streamerId})},
+    };
+    sendWsBinaryJson(session, reply);
+    return;
+  }
+
+  if (type == "ping") {
+    const auto nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    sendWsBinaryJson(session, nlohmann::json{{"type", "pong"}, {"time", nowSec}});
+    return;
+  }
+
+  if (type == "subscribe") {
+    const std::string requestedId = msg.value("streamerId", std::string{});
+    if (!requestedId.empty() && requestedId != config_.streamerId) {
+      logLine(std::format("[WS] Player {} subscribed to unknown streamer '{}', ignoring",
+                          session->playerId, requestedId));
+      return;
+    }
+    logLine(std::format("[WS] Player {} subscribed to '{}'", session->playerId,
+                        config_.streamerId));
+    startPeerSubscription(session);
+    return;
+  }
+
+  if (type == "unsubscribe") {
+    logLine(std::format("[WS] Player {} unsubscribed", session->playerId));
+    cleanupPeer(session->playerId);
+    return;
+  }
+
+  if (type == "answer" || type == "offer") {
+    const std::string sdp = msg.value("sdp", std::string{});
+    if (sdp.empty()) {
+      return;
+    }
+    std::shared_ptr<rtc::PeerConnection> pc;
+    std::vector<IceCandidateData> queued;
+    std::unordered_map<std::string, int> midMap;
+    {
+      std::lock_guard lock(session->mutex);
+      pc = session->pc;
+    }
+    if (!pc) {
+      return;
+    }
+    try {
+      const rtc::Description::Type descType =
+          (type == "offer") ? rtc::Description::Type::Offer : rtc::Description::Type::Answer;
+      pc->setRemoteDescription(rtc::Description(sdp, descType));
+      if (type == "offer" && session->offerToReceive) {
+        pc->setLocalDescription(rtc::Description::Type::Answer);
+      }
+
+      std::lock_guard lock(session->mutex);
+      session->remoteDescSet = true;
+      queued = std::move(session->pendingRemoteCandidates);
+      session->pendingRemoteCandidates.clear();
+      midMap = session->midToIndex;
+    } catch (const std::exception& ex) {
+      logLine(std::format("[WebRTC] Player {} setRemoteDescription failed: {}", session->playerId,
+                          ex.what()));
+      return;
+    }
+
+    for (const auto& c : queued) {
+      try {
+        std::string mid = c.sdpMid;
+        if (mid.empty()) {
+          for (const auto& [k, idx] : midMap) {
+            if (idx == c.sdpMLineIndex) {
+              mid = k;
+              break;
+            }
+          }
+        }
+        if (mid.empty()) {
+          pc->addRemoteCandidate(rtc::Candidate(c.candidate));
+        } else {
+          pc->addRemoteCandidate(rtc::Candidate(c.candidate, mid));
+        }
+      } catch (...) {
+      }
+    }
+    return;
+  }
+
+  if (type == "iceCandidate") {
+    const auto candOpt = parseInboundIceCandidate(msg);
+    if (!candOpt.has_value()) {
+      return;
+    }
+    std::shared_ptr<rtc::PeerConnection> pc;
+    bool ready = false;
+    std::unordered_map<std::string, int> midMap;
+    {
+      std::lock_guard lock(session->mutex);
+      pc = session->pc;
+      ready = session->remoteDescSet;
+      if (!ready) {
+        session->pendingRemoteCandidates.push_back(*candOpt);
+        return;
+      }
+      midMap = session->midToIndex;
+    }
+    if (pc) {
+      try {
+        std::string mid = candOpt->sdpMid;
+        if (mid.empty()) {
+          for (const auto& [k, idx] : midMap) {
+            if (idx == candOpt->sdpMLineIndex) {
+              mid = k;
+              break;
+            }
+          }
+        }
+        if (mid.empty()) {
+          pc->addRemoteCandidate(rtc::Candidate(candOpt->candidate));
+        } else {
+          pc->addRemoteCandidate(rtc::Candidate(candOpt->candidate, mid));
+        }
+      } catch (...) {
+      }
+    }
+  }
+}
+
+void GatewayServer::startPeerSubscription(const std::shared_ptr<PeerSession>& session) {
+  {
+    std::lock_guard lock(session->mutex);
+    if (session->pc) {
+      try {
+        session->pc->close();
+      } catch (...) {
+      }
+      session->pc.reset();
+      session->dc.reset();
+      session->videoTrack.reset();
+      session->remoteDescSet = false;
+      session->pendingRemoteCandidates.clear();
+    }
+  }
+
+  session->subscribed = true;
+  session->ownsQuality = sessionState_.onPlayerConnected(session->playerId);
+
+  rtc::Configuration pcConfig{};
+  pcConfig.disableAutoNegotiation = true;
+
+  auto pc = std::make_shared<rtc::PeerConnection>(pcConfig);
+
+  // Add H.264 SendOnly video track
+  const uint32_t ssrc = static_cast<uint32_t>(0x41564300u + (session->playerId & 0xFFu));
+  rtc::Description::Video video("video", rtc::Description::Direction::SendOnly);
+  constexpr int kH264PayloadType = 96;
+  video.addH264Codec(kH264PayloadType);
+  video.addSSRC(ssrc, "vcam", "pixelstreaming_video_track_label",
+                "pixelstreaming_video_track_label");
+  auto track = pc->addTrack(video);
+
+  auto rtpConfig = std::make_shared<rtc::RtpPacketizationConfig>(
+      ssrc, "vcam", static_cast<uint8_t>(kH264PayloadType), rtc::H264RtpPacketizer::ClockRate);
+  auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(
+      rtc::NalUnit::Separator::StartSequence, rtpConfig);
+  auto srReporter = std::make_shared<rtc::RtcpSrReporter>(rtpConfig);
+  auto nackResponder = std::make_shared<rtc::RtcpNackResponder>();
+  auto pliHandler = std::make_shared<rtc::PliHandler>([this, id = session->playerId]() {
+    logLine(std::format("[WebRTC] Player {} PLI/FIR received -> forcing IDR", id));
+    requestKeyFrame();
+  });
+
+  packetizer->addToChain(srReporter);
+  packetizer->addToChain(nackResponder);
+  packetizer->addToChain(pliHandler);
+  track->setMediaHandler(packetizer);
+
+  {
+    std::lock_guard lock(session->mutex);
+    session->pc = pc;
+    session->videoTrack = track;
+    session->rtpConfig = rtpConfig;
+    session->streamStart = std::chrono::steady_clock::now();
+    session->streamStartInit = true;
+  }
+
+  setupPeerCallbacks(session);
+
+  if (!session->offerToReceive) {
+    rtc::DataChannelInit dcInit{};
+    dcInit.negotiated = false;
+    auto dc = pc->createDataChannel("datachannel", dcInit);
+    {
+      std::lock_guard lock(session->mutex);
+      session->dc = dc;
+    }
+    setupDataChannelCallbacks(session);
+    pc->setLocalDescription(rtc::Description::Type::Offer);
+  } else {
+    std::weak_ptr<PeerSession> weakSess = session;
+    pc->onDataChannel([this, weakSess](std::shared_ptr<rtc::DataChannel> dc) {
+      auto s = weakSess.lock();
+      if (!s) {
+        return;
+      }
+      {
+        std::lock_guard lock(s->mutex);
+        s->dc = std::move(dc);
+      }
+      setupDataChannelCallbacks(s);
+    });
+  }
+}
+
+void GatewayServer::setupPeerCallbacks(const std::shared_ptr<PeerSession>& session) {
+  std::weak_ptr<PeerSession> weakSess = session;
+  std::shared_ptr<rtc::PeerConnection> pc;
+  std::shared_ptr<rtc::Track> track;
+  {
+    std::lock_guard lock(session->mutex);
+    pc = session->pc;
+    track = session->videoTrack;
+  }
+
+  pc->onLocalDescription([this, weakSess](rtc::Description desc) {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    const std::string sdpStr = std::string(desc);
+    {
+      std::lock_guard lock(s->mutex);
+      s->midToIndex = parseMidMapFromSdp(sdpStr);
+    }
+    nlohmann::json msg = {
+        {"type", desc.typeString()},
+        {"sdp", sdpStr},
+    };
+    sendWsBinaryJson(s, msg);
+  });
+
+  pc->onLocalCandidate([this, weakSess](rtc::Candidate cand) {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    int mLineIndex = 0;
+    const std::string mid = cand.mid();
+    {
+      std::lock_guard lock(s->mutex);
+      if (auto it = s->midToIndex.find(mid); it != s->midToIndex.end()) {
+        mLineIndex = it->second;
+      }
+    }
+    sendWsBinaryJson(s, buildOutboundIceCandidate(cand.candidate(), mid, mLineIndex));
+  });
+
+  pc->onIceStateChange([this, weakSess](rtc::PeerConnection::IceState state) {
+    auto s = weakSess.lock();
+    if (!s) {
+      return;
+    }
+    std::ostringstream oss;
+    oss << state;
+    logLine(std::format("[WebRTC] Player {} ICE state -> {}", s->playerId, oss.str()));
+    if (state == rtc::PeerConnection::IceState::Connected) {
+      requestKeyFrame();
+    }
+  });
+
+  pc->onStateChange([this, weakSess](rtc::PeerConnection::State state) {
+    auto s = weakSess.lock();
+    if (!s) {
+      return;
+    }
+    std::ostringstream oss;
+    oss << state;
+    logLine(std::format("[WebRTC] Player {} Peer state -> {}", s->playerId, oss.str()));
+    if (state == rtc::PeerConnection::State::Failed ||
+        state == rtc::PeerConnection::State::Closed) {
+      cleanupPeer(s->playerId);
+    }
+  });
+
+  if (track) {
+    track->onOpen([this, weakSess]() {
+      auto s = weakSess.lock();
+      if (!s) {
+        return;
+      }
+      logLine(std::format("[WebRTC] Player {} video track open -> forcing IDR", s->playerId));
+      requestKeyFrame();
+    });
+  }
+}
+
+void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>& session) {
+  std::weak_ptr<PeerSession> weakSess = session;
+  std::shared_ptr<rtc::DataChannel> dc;
+  {
+    std::lock_guard lock(session->mutex);
+    dc = session->dc;
+  }
+  if (!dc) {
+    return;
+  }
+
+  auto sendHandshake = [this, weakSess]() {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    logLine(std::format("[DataChannel] Player {} channel open -> sending UE VCam handshake",
+                        s->playerId));
+
+    // Exact UE Streamer.cpp handshake sequence
+    sendDcBinary(s, buildProtocolMessage(0));
+    sendDcBinary(s, buildProtocolMessage(1));
+
+    InitialSettingsConfig initCfg{};
+    initCfg.targetBitrateBps = config_.bitrateBps;
+    initCfg.fps = config_.fps;
+    sendDcBinary(s, buildInitialSettingsMessage(initCfg));
+
+    sendDcBinary(s, buildInputControlOwnership(true));
+    sendDcBinary(s, buildQualityControlOwnership(s->ownsQuality));
+    requestKeyFrame();
+  };
+
+  dc->onMessage([this, weakSess](rtc::message_variant data) {
+    auto s = weakSess.lock();
+    if (!s || !running_.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (std::holds_alternative<rtc::binary>(data)) {
+      const auto& bin = std::get<rtc::binary>(data);
+      const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(bin.data()),
+                                           bin.size());
+      handleDataChannelBinary(s, bytes);
+    }
+  });
+
+  dc->onClosed([this, weakSess]() {
+    auto s = weakSess.lock();
+    if (!s) {
+      return;
+    }
+    logLine(std::format("[DataChannel] Player {} channel closed", s->playerId));
+  });
+
+  if (dc->isOpen()) {
+    sendHandshake();
+  } else {
+    dc->onOpen(std::move(sendHandshake));
+  }
+}
+
+void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& session,
+                                            std::span<const uint8_t> bytes) {
+  if (bytes.empty()) {
+    return;
+  }
+
+  const uint8_t id = bytes[0];
+
+  if (id == msg_id::kArKitTransform) {
+    sessionState_.recordArKitEvent();
+    const auto pkt = parseArKitTransform(bytes);
+    if (!pkt.has_value()) {
+      return;
+    }
+
+    if (!sessionState_.onImplicitArKitTransform(session->playerId)) {
+      return;
+    }
+
+    const MobuCameraPose mobu = convertUePoseToMobu(pkt->matrix);
+    IpcPosePacket ipcPose;
+    ipcPose.flags = kHasControl;
+    ipcPose.seq = ++poseSeq_;
+    ipcPose.timestampSec = pkt->timestampSec;
+    for (size_t row = 0; row < 4; ++row) {
+      std::ranges::copy(pkt->matrix.m[row], ipcPose.ueMatrixRowMajor.begin() + row * 4);
+    }
+    ipcPose.mobuOpticalColMajor = mobu.opticalColMajor;
+    poseSender_.send(ipcPose);
+
+    const double nowSec = std::chrono::duration<double>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    std::optional<std::string> logText;
+    {
+      std::lock_guard lock(telemetryMutex_);
+      ++arkitFramesSinceLog_;
+      if (nowSec - lastArKitLogSec_ >= 0.5) {
+        const double hz =
+            (lastArKitLogSec_ > 0.0)
+                ? (static_cast<double>(arkitFramesSinceLog_) / (nowSec - lastArKitLogSec_))
+                : 0.0;
+        lastArKitLogSec_ = nowSec;
+        arkitFramesSinceLog_ = 0;
+        logText = std::format(
+            "[ARKit P{}] {:.1f}Hz ts={:.3f}s | UE=({:.1f},{:.1f},{:.1f})cm | "
+            "Mobu=({:.1f},{:.1f},{:.1f})cm Rot=({:.1f},{:.1f},{:.1f})deg",
+            session->playerId, hz, pkt->timestampSec, pkt->matrix.m[3][0], pkt->matrix.m[3][1],
+            pkt->matrix.m[3][2], mobu.positionCm[0], mobu.positionCm[1], mobu.positionCm[2],
+            mobu.eulerDegXYZ[0], mobu.eulerDegXYZ[1], mobu.eulerDegXYZ[2]);
+      }
+    }
+    if (logText.has_value()) {
+      logLine(*logText);
+    }
+    return;
+  }
+
+  if (id == msg_id::kCommandIn) {
+    const auto jsonStr = parseCommandMessage(bytes);
+    if (!jsonStr.has_value()) {
+      return;
+    }
+    nlohmann::json cmd;
+    try {
+      cmd = nlohmann::json::parse(*jsonStr);
+    } catch (...) {
+      logLine(std::format("[Command] Player {} non-JSON command: {}", session->playerId, *jsonStr));
+      return;
+    }
+
+    if (const auto res = extractResolutionCommand(cmd); res.has_value()) {
+      logLine(std::format("[Command] Player {} requested resize {}x{}", session->playerId,
+                          res->width, res->height));
+      requestResolutionChange(static_cast<uint32_t>(res->width),
+                              static_cast<uint32_t>(res->height));
+    }
+
+    if (const auto ctrl = extractTransformControlRequest(cmd); ctrl.has_value()) {
+      const auto notifications =
+          sessionState_.requestTransformControl(session->playerId, ctrl->force);
+      for (const auto& note : notifications) {
+        std::shared_ptr<PeerSession> target;
+        {
+          std::lock_guard lock(sessionsMutex_);
+          if (auto it = sessions_.find(note.playerId); it != sessions_.end()) {
+            target = it->second;
+          }
+        }
+        if (target) {
+          sendDcBinary(target, buildGrantTransformControlCommand(note.hasControl));
+          logLine(std::format("[Control] Player {} -> VCamGrantTransformControl({})",
+                              note.playerId, note.hasControl));
+        }
+      }
+    }
+    return;
+  }
+
+  if (id == msg_id::kTouchStart || id == msg_id::kTouchEnd || id == msg_id::kTouchMove) {
+    const auto touch = parseTouchMessage(bytes);
+    if (!touch.has_value()) {
+      return;
+    }
+    if (id != msg_id::kTouchMove) {
+      for (const auto& pt : touch->points) {
+        logLine(std::format("[Touch] Player {} {} finger={} pos=({:.3f},{:.3f}) force={:.2f} "
+                            "valid={}",
+                            session->playerId,
+                            (id == msg_id::kTouchStart) ? "START" : "END",
+                            pt.fingerId, pt.normX, pt.normY, pt.normForce, pt.valid));
+      }
+    }
+    return;
+  }
+
+  if (id == msg_id::kIFrameRequest) {
+    logLine(std::format("[DataChannel] Player {} requested IFrame (ID 0)", session->playerId));
+    requestKeyFrame();
+    return;
+  }
+
+  if (id == msg_id::kRequestInitialSettings) {
+    InitialSettingsConfig initCfg{};
+    initCfg.targetBitrateBps = config_.bitrateBps;
+    initCfg.fps = config_.fps;
+    sendDcBinary(session, buildInitialSettingsMessage(initCfg));
+    return;
+  }
+
+  if (id == msg_id::kRequestQualityControl) {
+    // Preserve first quality owner policy (never steal from active owner).
+    const bool owns = sessionState_.ownsQualityControl(session->playerId);
+    sendDcBinary(session, buildQualityControlOwnership(owns));
+    return;
+  }
+
+  if (id == msg_id::kLatencyTestIn) {
+    const double nowMs = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+    sendDcBinary(session, buildLatencyTestReply(nowMs, nowMs));
+    return;
+  }
+
+  if (id == msg_id::kVCamStringPromptResponse) {
+    if (const auto resp = parseStringPromptResponse(bytes); resp.has_value()) {
+      logLine(std::format("[Prompt] Player {} id={} cancelled={} text='{}'", session->playerId,
+                          resp->requestId, resp->cancelled, resp->text));
+    }
+    return;
+  }
+}
+
+void GatewayServer::cleanupPeer(uint64_t playerId) {
+  std::shared_ptr<PeerSession> sess;
+  {
+    std::lock_guard lock(sessionsMutex_);
+    auto it = sessions_.find(playerId);
+    if (it == sessions_.end()) {
+      return;
+    }
+    sess = it->second;
+    sessions_.erase(it);
+  }
+
+  if (sess) {
+    std::lock_guard lock(sess->mutex);
+    sess->closed = true;
+    if (sess->dc) {
+      try {
+        sess->dc->close();
+      } catch (...) {
+      }
+      sess->dc.reset();
+    }
+    if (sess->videoTrack) {
+      try {
+        sess->videoTrack->close();
+      } catch (...) {
+      }
+      sess->videoTrack.reset();
+    }
+    if (sess->pc) {
+      try {
+        sess->pc->close();
+      } catch (...) {
+      }
+      sess->pc.reset();
+    }
+    if (sess->ws) {
+      try {
+        sess->ws->close();
+      } catch (...) {
+      }
+      sess->ws.reset();
+    }
+  }
+
+  const auto effects = sessionState_.onPlayerDisconnected(playerId);
+  if (effects.promotedTransformHolder.has_value()) {
+    std::shared_ptr<PeerSession> target;
+    {
+      std::lock_guard lock(sessionsMutex_);
+      if (auto it = sessions_.find(effects.promotedTransformHolder->playerId);
+          it != sessions_.end()) {
+        target = it->second;
+      }
+    }
+    if (target) {
+      sendDcBinary(target, buildGrantTransformControlCommand(true));
+      logLine(std::format("[Control] Promoted queued player {} -> VCamGrantTransformControl(true)",
+                          effects.promotedTransformHolder->playerId));
+    }
+  }
+  if (effects.newQualityOwner.has_value()) {
+    std::shared_ptr<PeerSession> target;
+    {
+      std::lock_guard lock(sessionsMutex_);
+      if (auto it = sessions_.find(*effects.newQualityOwner); it != sessions_.end()) {
+        target = it->second;
+      }
+    }
+    if (target) {
+      target->ownsQuality = true;
+      sendDcBinary(target, buildQualityControlOwnership(true));
+    }
+  }
+}
+
+void GatewayServer::requestKeyFrame() noexcept {
+  forceKeyFrame_.store(true, std::memory_order_release);
+}
+
+void GatewayServer::requestResolutionChange(uint32_t width, uint32_t height) {
+  std::lock_guard lock(resizeMutex_);
+  pendingResize_ = ResolutionCommand{
+      static_cast<int>(clampEvenDimension(width)),
+      static_cast<int>(clampEvenDimension(height)),
+  };
+  lastResolution_ = ipc::SetResolution{clampEvenDimension(width), clampEvenDimension(height)};
+  controlServer_.sendJson(makeIpcJson(*lastResolution_));
+}
+
+void GatewayServer::videoPumpLoop() {
+  using clock = std::chrono::steady_clock;
+  const auto startTime = clock::now();
+  const uint32_t fps = std::max(1u, config_.fps);
+  const auto frameInterval = std::chrono::microseconds(1'000'000 / fps);
+  auto nextFrameTime = clock::now();
+  SharedFrameReader reader(config_.frameShm);
+  std::string_view lastSource;
+  bool dxgiUnavailable = false;
+  bool encoderReady = true;
+
+  while (running_.load(std::memory_order_acquire)) {
+    std::optional<ResolutionCommand> resizeReq;
+    {
+      std::lock_guard lock(resizeMutex_);
+      if (pendingResize_.has_value()) {
+        resizeReq = pendingResize_;
+        pendingResize_.reset();
+      }
+    }
+
+    if (resizeReq.has_value()) {
+      const uint32_t w = static_cast<uint32_t>(resizeReq->width);
+      const uint32_t h = static_cast<uint32_t>(resizeReq->height);
+      if (w != patternSource_.width() || h != patternSource_.height()) {
+        if (!patternSource_.resize(w, h)) {
+          logLine(std::format("[Video] Failed to resize pattern to {}x{}", w, h));
+        }
+      }
+    }
+
+    const BgraFrame* live = nullptr;
+    if (config_.source != VideoSource::Pattern) {
+      const auto status = reader.poll(patternSource_.device(), patternSource_.context());
+      if (status == FrameStatus::Fresh || status == FrameStatus::Unchanged) {
+        live = &reader.frame();
+      }
+      if (status == FrameStatus::DxgiUnavailable && !dxgiUnavailable) {
+        logLine("[IPC] Cannot open or copy Mobu DXGI frame on this adapter. Publish a BGRA SHM ring.");
+      }
+      dxgiUnavailable = status == FrameStatus::DxgiUnavailable;
+    }
+    std::string_view source = "Pattern";
+    if (live) {
+      source = reader.transport() == FrameTransport::DxgiSharedHandle ? "Mobu DXGI" : "Mobu SHM";
+    } else if (config_.source == VideoSource::Mobu) {
+      source = "Waiting for Mobu";
+    }
+    if (source != lastSource) {
+      logLine(std::format("[Video] Source: {}", source));
+      lastSource = source;
+      requestKeyFrame();
+    }
+    const uint32_t width = live ? clampEvenDimension(live->width) : patternSource_.width();
+    const uint32_t height = live ? clampEvenDimension(live->height) : patternSource_.height();
+    if (!encoderReady || encoder_.width() != width || encoder_.height() != height) {
+      const bool wasReady = encoderReady;
+      encoderReady = encoder_.reconfigure(width, height, config_.fps, config_.bitrateBps);
+      if (encoderReady) {
+        requestKeyFrame();
+        logLine(std::format("[Video] Reconfigured stream to {}x{}@{}fps", width, height, config_.fps));
+      } else if (wasReady) {
+        logLine(std::format("[Video] Failed to configure {}x{}: {}", width, height, encoder_.lastError()));
+      }
+    }
+
+    std::vector<std::shared_ptr<PeerSession>> activePeers;
+    {
+      std::lock_guard lock(sessionsMutex_);
+      for (const auto& [id, sess] : sessions_) {
+        if (sess->subscribed) {
+          activePeers.push_back(sess);
+        }
+      }
+    }
+
+    if (!activePeers.empty() && encoderReady && (live || config_.source != VideoSource::Mobu)) {
+      const auto now = clock::now();
+      const int64_t elapsedUs =
+          std::chrono::duration_cast<std::chrono::microseconds>(now - startTime).count();
+      const int64_t ptsHns = elapsedUs * 10;
+      const bool forceIdr = forceKeyFrame_.exchange(false, std::memory_order_acq_rel);
+
+      const BgraFrame frame = live ? *live : patternSource_.nextFrame();
+      const auto au = encoder_.encodeFrame(frame, ptsHns, forceIdr);
+      if (au.has_value() && !au->annexBData.empty()) {
+        for (const auto& sess : activePeers) {
+          std::shared_ptr<rtc::Track> track;
+          std::shared_ptr<rtc::RtpPacketizationConfig> rtpCfg;
+          std::chrono::steady_clock::time_point peerStart;
+          {
+            std::lock_guard lock(sess->mutex);
+            if (!sess->closed && sess->videoTrack && sess->videoTrack->isOpen()) {
+              track = sess->videoTrack;
+              rtpCfg = sess->rtpConfig;
+              peerStart = sess->streamStart;
+            }
+          }
+          if (track && rtpCfg) {
+            const double sec = std::chrono::duration<double>(now - peerStart).count();
+            rtpCfg->timestamp = rtpCfg->startTimestamp + rtpCfg->secondsToTimestamp(sec);
+            try {
+              track->send(reinterpret_cast<const rtc::byte*>(au->annexBData.data()),
+                          au->annexBData.size());
+            } catch (...) {
+            }
+          }
+        }
+      }
+    }
+
+    nextFrameTime += frameInterval;
+    const auto now = clock::now();
+    if (nextFrameTime > now) {
+      std::this_thread::sleep_until(nextFrameTime);
+    } else if (now - nextFrameTime > frameInterval * 4) {
+      nextFrameTime = now;
+    }
+  }
+}
+
+void GatewayServer::oneHzTimerLoop() {
+  using clock = std::chrono::steady_clock;
+  auto nextTick = clock::now() + std::chrono::seconds(1);
+
+  while (running_.load(std::memory_order_acquire)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (!running_.load(std::memory_order_acquire)) {
+      break;
+    }
+    const auto now = clock::now();
+    if (now < nextTick) {
+      continue;
+    }
+    nextTick += std::chrono::seconds(1);
+    if (nextTick < now) {
+      nextTick = now + std::chrono::seconds(1);
+    }
+
+    const uint64_t count = sessionState_.takeArKitEventCountAndReset();
+    const auto packet = buildResponseArkCountMessage(count);
+
+    std::vector<std::shared_ptr<PeerSession>> targets;
+    {
+      std::lock_guard lock(sessionsMutex_);
+      for (const auto& [id, sess] : sessions_) {
+        targets.push_back(sess);
+      }
+    }
+    for (const auto& sess : targets) {
+      sendDcBinary(sess, packet);
+    }
+  }
+}
+
+} // namespace vcam

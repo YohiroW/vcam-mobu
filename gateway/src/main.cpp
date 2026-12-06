@@ -1,0 +1,145 @@
+#include "vcam/gateway_server.hpp"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <charconv>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace {
+
+std::atomic<bool> g_stopRequested{false};
+
+BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
+  if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_BREAK_EVENT) {
+    g_stopRequested.store(true, std::memory_order_release);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+void printUsage(const char* argv0) {
+  std::cout << "Usage: " << argv0 << " [options]\n"
+            << "  --port <port>         WebSocket signalling port (default: 8080)\n"
+            << "  --name <ascii>        Discovery friendly name (default: MobuVCam)\n"
+            << "  --streamer <ascii>    WebRTC streamer ID (default: MobuVCam)\n"
+            << "  --encoder <backend>   auto | nvenc | amf | qsv | sw (default: auto)\n"
+            << "  --source <source>     auto | mobu | pattern (default: auto)\n"
+            << "  --ipc-pose-port <n>   Loopback UDP pose destination (default: 19850)\n"
+            << "  --ipc-ctrl-port <n>   Loopback TCP control listener (default: 19851)\n"
+            << "  --frame-shm <name>    Frame control mapping (default: " << vcam::kDefaultFrameShm << ")\n"
+            << "  --width <px>          Initial width (default: 1280)\n"
+            << "  --height <px>         Initial height (default: 720)\n"
+            << "  --fps <fps>           Target FPS (default: 60)\n"
+            << "  --bitrate <bps>       Target H.264 bitrate bps (default: 10000000)\n"
+            << "  --duration <sec>      Exit after N seconds, 0 = run until Ctrl+C (default: 0)\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  vcam::GatewayConfig cfg{};
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    auto nextVal = [&](std::string_view flag) -> const char* {
+      if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << flag << "\n";
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+
+    if (arg == "--help" || arg == "-h") {
+      printUsage(argv[0]);
+      return 0;
+    } else if (arg == "--port") {
+      cfg.wsPort = static_cast<uint16_t>(std::stoul(nextVal(arg)));
+    } else if (arg == "--name") {
+      cfg.friendlyName = nextVal(arg);
+    } else if (arg == "--streamer") {
+      cfg.streamerId = nextVal(arg);
+    } else if (arg == "--source") {
+      const std::string_view source = nextVal(arg);
+      if (source == "auto") {
+        cfg.source = vcam::VideoSource::Auto;
+      } else if (source == "mobu") {
+        cfg.source = vcam::VideoSource::Mobu;
+      } else if (source == "pattern") {
+        cfg.source = vcam::VideoSource::Pattern;
+      } else {
+        std::cerr << "Invalid --source value. Use auto|mobu|pattern\n";
+        return 2;
+      }
+    } else if (arg == "--ipc-pose-port" || arg == "--ipc-ctrl-port") {
+      const std::string_view value = nextVal(arg);
+      uint16_t port{};
+      const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), port);
+      if (error != std::errc{} || end != value.data() + value.size() || port == 0) {
+        std::cerr << "Invalid port for " << arg << " (expected 1..65535)\n";
+        return 2;
+      }
+      if (arg == "--ipc-pose-port") {
+        cfg.ipcPosePort = port;
+      } else {
+        cfg.ipcCtrlPort = port;
+      }
+    } else if (arg == "--frame-shm") {
+      cfg.frameShm = nextVal(arg);
+    } else if (arg == "--encoder") {
+      const auto backend = vcam::parseEncoderBackend(nextVal(arg));
+      if (!backend.has_value()) {
+        std::cerr << "Invalid --encoder value. Use auto|nvenc|amf|qsv|sw\n";
+        return 2;
+      }
+      cfg.encoderBackend = *backend;
+    } else if (arg == "--width") {
+      cfg.width = static_cast<uint32_t>(std::stoul(nextVal(arg)));
+    } else if (arg == "--height") {
+      cfg.height = static_cast<uint32_t>(std::stoul(nextVal(arg)));
+    } else if (arg == "--fps") {
+      cfg.fps = static_cast<uint32_t>(std::stoul(nextVal(arg)));
+    } else if (arg == "--bitrate") {
+      cfg.bitrateBps = static_cast<uint32_t>(std::stoul(nextVal(arg)));
+    } else if (arg == "--duration") {
+      cfg.durationSec = static_cast<uint32_t>(std::stoul(nextVal(arg)));
+    } else {
+      std::cerr << "Unknown argument: " << arg << "\n";
+      printUsage(argv[0]);
+      return 2;
+    }
+  }
+
+  SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+
+  vcam::GatewayServer server;
+  if (!server.start(cfg)) {
+    return 1;
+  }
+
+  const auto startTime = std::chrono::steady_clock::now();
+  while (!g_stopRequested.load(std::memory_order_acquire)) {
+    if (cfg.durationSec > 0) {
+      const auto elapsed = std::chrono::steady_clock::now() - startTime;
+      if (elapsed >= std::chrono::seconds(cfg.durationSec)) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+
+  std::cout << "[Gateway] Shutting down...\n";
+  server.stop();
+  return 0;
+}
