@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <variant>
@@ -96,6 +97,166 @@ void GatewayServer::logLine(const std::string& msg) {
   std::cout << msg << '\n' << std::flush;
 }
 
+void GatewayServer::startHud() {
+  if (!config_.enableHud) {
+    return;
+  }
+  namespace fs = std::filesystem;
+  fs::path dir = std::u8string(config_.hudDir.begin(), config_.hudDir.end());
+  if (dir.empty() && config_.hudUrl.empty()) {
+    wchar_t module[32768]{};
+    GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
+    const auto exe = fs::path(module).parent_path();
+    for (const auto& path : {exe / "hud", exe / "../hud/dist", exe / "../../hud/dist", fs::path("hud/dist")}) {
+      std::error_code ec;
+      if (fs::is_regular_file(path / "index.html", ec)) {
+        dir = path;
+        break;
+      }
+    }
+  }
+  std::error_code ec;
+  if (config_.hudUrl.empty() && (dir.empty() || !fs::is_regular_file(dir / "index.html", ec))) {
+    logLine("[HUD] HUD index.html was not found. Streaming video only.");
+    return;
+  }
+
+  std::lock_guard lock(hudMutex_);
+  hudBridge_ = HudBridge{};
+  hudWidth_ = config_.width;
+  hudHeight_ = config_.height;
+  lastHudPose_ = {};
+  hudPoseCount_ = 0;
+  touchOwner_.reset();
+  promptOwners_.clear();
+  auto renderer = createCefHudRenderer();
+  if (!renderer) {
+    logLine("[HUD] CEF support is unavailable in this build. Streaming video only.");
+    return;
+  }
+  const auto utf8 = dir.u8string();
+  HudRendererConfig cfg{hudWidth_,hudHeight_,config_.fps,std::string(utf8.begin(),utf8.end()),config_.hudUrl,{}};
+  if (!compositor_.initialize(patternSource_.device(), patternSource_.context()) ||
+      !renderer->initialize(cfg, patternSource_.device(), patternSource_.context(),
+                            [this](const auto& raw) { handleHudMessage(raw); },
+                            [this](const auto& line) { logLine(line); })) {
+    logLine("[HUD] Offscreen rendering initialization failed. Streaming video only.");
+    return;
+  }
+  hudRenderer_ = std::move(renderer);
+}
+
+void GatewayServer::stopHud() {
+  std::unique_ptr<IHudRenderer> renderer;
+  {
+    std::lock_guard lock(hudMutex_);
+    renderer = std::move(hudRenderer_);
+  }
+  if (renderer) {
+    renderer->shutdown();
+  }
+  compositor_.shutdown();
+}
+
+void GatewayServer::flushHudPatchLocked() {
+  if (hudRenderer_ && hudRenderer_->isReady()) {
+    auto patch = hudBridge_.takePatch();
+    if (!patch.is_null()) {
+      hudRenderer_->postHostMessageJson(patch.dump());
+    }
+  }
+}
+
+void GatewayServer::sendHudPrompt(const nlohmann::json& command) {
+  const int16_t requestId = command["requestId"];
+  const auto packet = buildStringPromptCommand(requestId, command["title"].get_ref<const std::string&>(),
+                                                command["defaultValue"].get_ref<const std::string&>());
+  std::shared_ptr<PeerSession> peer;
+  {
+    std::lock_guard lock(hudMutex_);
+    if (!hudRenderer_) {
+      return;
+    }
+    auto owner = touchOwner_ ? touchOwner_ : sessionState_.transformHolder();
+    if (!owner) {
+      owner = sessionState_.qualityOwner();
+    }
+    std::lock_guard sessionsLock(sessionsMutex_);
+    if (owner) {
+      if (auto it = sessions_.find(*owner); it != sessions_.end()) {
+        peer = it->second;
+        promptOwners_[requestId] = *owner;
+      }
+    }
+  }
+  if (peer && sendDcBinary(peer, packet)) {
+    return;
+  }
+  std::lock_guard lock(hudMutex_);
+  if (hudRenderer_ && (!peer || promptOwners_.erase(requestId))) {
+    hudRenderer_->postHostMessageJson(nlohmann::json{{"type","stringPromptResult"},{"requestId",requestId},
+                                                     {"cancelled",true},{"text",""}}.dump());
+  }
+}
+
+void GatewayServer::handleHudMessage(const std::string& raw) {
+  auto cmd = nlohmann::json::parse(raw, nullptr, false);
+  if (!HudBridge::validCommand(cmd)) {
+    return;
+  }
+  const auto& type = cmd["type"];
+  if (type == "requestStringPrompt") {
+    sendHudPrompt(cmd);
+    return;
+  }
+  std::lock_guard lock(hudMutex_);
+  if (!hudRenderer_) {
+    return;
+  }
+  if (type == "hudReady" || type == "requestState") {
+    hudRenderer_->postHostMessageJson(HudBridge::viewport(hudWidth_,hudHeight_).dump());
+    hudRenderer_->postHostMessageJson(hudBridge_.snapshot().dump());
+    hudBridge_.takePatch();
+    if (type == "hudReady") {
+      promptOwners_.clear();
+      hudBridge_.resetInput();
+      logLine("[HUD] Renderer bridge ready.");
+    }
+    return;
+  }
+  if (type == "setHudVisibility") {
+    logLine(cmd["hidden"] == true ? "[HUD] Controls hidden." : "[HUD] Controls visible.");
+  }
+  if (auto ipc = hudBridge_.applyCommand(cmd)) {
+    // Both IPC transports trigger recenter in the current plugin. Deliver the
+    // edge on TCP, or on the next pose if no control channel accepted it.
+    if (!controlServer_.sendJson(*ipc) && type == "setModifiers" && cmd.value("zeroOut",false)) {
+      hudBridge_.queueZeroPulse();
+    }
+  }
+  flushHudPatchLocked();
+}
+
+void GatewayServer::releaseHudInput(uint64_t playerId) {
+  std::lock_guard lock(hudMutex_);
+  if (!hudRenderer_) {
+    return;
+  }
+  std::erase_if(promptOwners_, [&](const auto& pending) {
+    if (pending.second != playerId) {
+      return false;
+    }
+    hudRenderer_->postHostMessageJson(nlohmann::json{{"type","stringPromptResult"},{"requestId",pending.first},
+                                                     {"cancelled",true},{"text",""}}.dump());
+    return true;
+  });
+  if (touchOwner_ == playerId) {
+    hudRenderer_->cancelAllTouches();
+    hudBridge_.resetInput();
+    touchOwner_.reset();
+  }
+}
+
 uint16_t GatewayServer::boundWsPort() const noexcept {
   if (webrtc_ && webrtc_->wsServer) {
     return webrtc_->wsServer->port();
@@ -139,9 +300,14 @@ bool GatewayServer::start(const GatewayConfig& config) {
                       config_.bitrateBps));
 
   rtc::InitLogger(rtc::LogLevel::Warning);
+  startHud();
 
   JsonCallbacks callbacks;
   callbacks.onConnectionChanged = [this](bool connected) {
+    {
+      std::lock_guard lock(hudMutex_);
+      hudBridge_.setConnected(connected);
+    }
     logLine(connected ? "[IPC] DCC connected" : "[IPC] DCC disconnected");
     if (connected) {
       std::lock_guard lock(resizeMutex_);
@@ -155,6 +321,10 @@ bool GatewayServer::start(const GatewayConfig& config) {
     if (message.contains("type") && message["type"] == ipc::MobuState::type) {
       try {
         const auto state = message.get<ipc::MobuState>();
+        {
+          std::lock_guard lock(hudMutex_);
+          hudBridge_.receiveMobuState(state);
+        }
         logLine(std::format("[Mobu] camera='{}' take='{}' frame={} playing={} recording={} {} {}x{}",
                             state.cameraName, state.takeName, state.currentFrame, state.isPlaying,
                             state.isRecording, state.captureTransport, state.captureWidth, state.captureHeight));
@@ -227,6 +397,7 @@ void GatewayServer::stop() {
   controlServer_.stop();
   poseSender_.close();
   if (!running_.exchange(false, std::memory_order_acq_rel)) {
+    stopHud();
     discoveryBeacon_.stop();
     if (webrtc_ && webrtc_->wsServer) {
       webrtc_->wsServer->stop();
@@ -245,6 +416,7 @@ void GatewayServer::stop() {
   if (timerThread_.joinable()) {
     timerThread_.join();
   }
+  stopHud();
 
   std::vector<std::shared_ptr<PeerSession>> toClose;
   {
@@ -256,6 +428,7 @@ void GatewayServer::stop() {
   }
 
   for (const auto& sess : toClose) {
+    sessionState_.onPlayerDisconnected(sess->playerId);
     std::lock_guard pLock(sess->mutex);
     sess->closed = true;
     if (sess->dc) {
@@ -389,7 +562,7 @@ void GatewayServer::sendWsBinaryJson(const std::shared_ptr<PeerSession>& session
   }
 }
 
-void GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
+bool GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
                                  const std::vector<uint8_t>& bytes) {
   std::shared_ptr<rtc::DataChannel> dc;
   {
@@ -397,11 +570,13 @@ void GatewayServer::sendDcBinary(const std::shared_ptr<PeerSession>& session,
     dc = session->dc;
   }
   if (!dc || !dc->isOpen()) {
-    return;
+    return false;
   }
   try {
     dc->send(reinterpret_cast<const rtc::byte*>(bytes.data()), bytes.size());
+    return true;
   } catch (...) {
+    return false;
   }
 }
 
@@ -773,6 +948,7 @@ void GatewayServer::setupDataChannelCallbacks(const std::shared_ptr<PeerSession>
       return;
     }
     logLine(std::format("[DataChannel] Player {} channel closed", s->playerId));
+    releaseHudInput(s->playerId);
   });
 
   if (dc->isOpen()) {
@@ -810,6 +986,19 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       std::ranges::copy(pkt->matrix.m[row], ipcPose.ueMatrixRowMajor.begin() + row * 4);
     }
     ipcPose.mobuOpticalColMajor = mobu.opticalColMajor;
+    {
+      std::lock_guard lock(hudMutex_);
+      if (hudRenderer_) {
+        if (touchOwner_ && *touchOwner_ != session->playerId) {
+          hudRenderer_->cancelAllTouches();
+          hudBridge_.resetInput();
+          touchOwner_.reset();
+        }
+        hudBridge_.applyPose(ipcPose, mobu);
+        ++hudPoseCount_;
+        lastHudPose_ = std::chrono::steady_clock::now();
+      }
+    }
     poseSender_.send(ipcPose);
 
     const double nowSec = std::chrono::duration<double>(
@@ -864,6 +1053,9 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
       const auto notifications =
           sessionState_.requestTransformControl(session->playerId, ctrl->force);
       for (const auto& note : notifications) {
+        if (!note.hasControl) {
+          releaseHudInput(note.playerId);
+        }
         std::shared_ptr<PeerSession> target;
         {
           std::lock_guard lock(sessionsMutex_);
@@ -885,6 +1077,20 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
     const auto touch = parseTouchMessage(bytes);
     if (!touch.has_value()) {
       return;
+    }
+    {
+      std::lock_guard lock(hudMutex_);
+      const auto holder = sessionState_.transformHolder();
+      if (hudRenderer_ && holder == session->playerId && touchOwner_ && touchOwner_ != holder) {
+        hudRenderer_->cancelAllTouches();
+        hudBridge_.resetInput();
+        touchOwner_.reset();
+      }
+      if (hudRenderer_ && (!holder || holder == session->playerId) &&
+          (!touchOwner_ || touchOwner_ == session->playerId)) {
+        touchOwner_ = session->playerId;
+        hudRenderer_->sendTouch(*touch);
+      }
     }
     if (id != msg_id::kTouchMove) {
       for (const auto& pt : touch->points) {
@@ -929,6 +1135,14 @@ void GatewayServer::handleDataChannelBinary(const std::shared_ptr<PeerSession>& 
 
   if (id == msg_id::kVCamStringPromptResponse) {
     if (const auto resp = parseStringPromptResponse(bytes); resp.has_value()) {
+      std::lock_guard lock(hudMutex_);
+      auto owner = promptOwners_.find(resp->requestId);
+      if (hudRenderer_ && owner != promptOwners_.end() && owner->second == session->playerId) {
+        promptOwners_.erase(owner);
+        const nlohmann::json result{{"type","stringPromptResult"},{"requestId",resp->requestId},
+                                    {"cancelled",resp->cancelled},{"text",resp->text}};
+        hudRenderer_->postHostMessageJson(result.dump());
+      }
       logLine(std::format("[Prompt] Player {} id={} cancelled={} text='{}'", session->playerId,
                           resp->requestId, resp->cancelled, resp->text));
     }
@@ -947,6 +1161,7 @@ void GatewayServer::cleanupPeer(uint64_t playerId) {
     sess = it->second;
     sessions_.erase(it);
   }
+  releaseHudInput(playerId);
 
   if (sess) {
     std::lock_guard lock(sess->mutex);
@@ -1036,6 +1251,10 @@ void GatewayServer::videoPumpLoop() {
   std::string_view lastSource;
   bool dxgiUnavailable = false;
   bool encoderReady = true;
+  auto lastHudUpdate = startTime;
+  auto rateStart = startTime;
+  uint32_t deliveredFrames = 0;
+  double streamFps = 0, poseHz = 0;
 
   while (running_.load(std::memory_order_acquire)) {
     std::optional<ResolutionCommand> resizeReq;
@@ -1081,6 +1300,29 @@ void GatewayServer::videoPumpLoop() {
     }
     const uint32_t width = live ? clampEvenDimension(live->width) : patternSource_.width();
     const uint32_t height = live ? clampEvenDimension(live->height) : patternSource_.height();
+    if (hudRenderer_) {
+      const auto now = clock::now();
+      std::lock_guard lock(hudMutex_);
+      if (width != hudWidth_ || height != hudHeight_) {
+        hudWidth_ = width;
+        hudHeight_ = height;
+        hudRenderer_->resize(width,height);
+        hudRenderer_->postHostMessageJson(HudBridge::viewport(width,height).dump());
+      }
+      if (now - lastHudUpdate >= std::chrono::milliseconds(50)) {
+        const double seconds = std::chrono::duration<double>(now - rateStart).count();
+        if (seconds >= 0.5) {
+          streamFps = deliveredFrames / seconds;
+          poseHz = hudPoseCount_ / seconds;
+          deliveredFrames = hudPoseCount_ = 0;
+          rateStart = now;
+        }
+        const bool tracking = now - lastHudPose_ < std::chrono::seconds(1);
+        hudBridge_.updateRates(streamFps, tracking ? poseHz : 0, sessionState_.transformHolder().has_value(), tracking);
+        flushHudPatchLocked();
+        lastHudUpdate = now;
+      }
+    }
     if (!encoderReady || encoder_.width() != width || encoder_.height() != height) {
       const bool wasReady = encoderReady;
       encoderReady = encoder_.reconfigure(width, height, config_.fps, config_.bitrateBps);
@@ -1109,9 +1351,18 @@ void GatewayServer::videoPumpLoop() {
       const int64_t ptsHns = elapsedUs * 10;
       const bool forceIdr = forceKeyFrame_.exchange(false, std::memory_order_acq_rel);
 
-      const BgraFrame frame = live ? *live : patternSource_.nextFrame();
+      BgraFrame frame = live ? *live : patternSource_.nextFrame();
+      if (hudRenderer_) {
+        const auto hud = hudRenderer_->latestFrame();
+        if (hud.gpuTexture) {
+          if (auto composed = compositor_.composite(frame, hud.gpuTexture.Get(), width, height)) {
+            frame = std::move(*composed);
+          }
+        }
+      }
       const auto au = encoder_.encodeFrame(frame, ptsHns, forceIdr);
       if (au.has_value() && !au->annexBData.empty()) {
+        bool delivered = false;
         for (const auto& sess : activePeers) {
           std::shared_ptr<rtc::Track> track;
           std::shared_ptr<rtc::RtpPacketizationConfig> rtpCfg;
@@ -1130,9 +1381,13 @@ void GatewayServer::videoPumpLoop() {
             try {
               track->send(reinterpret_cast<const rtc::byte*>(au->annexBData.data()),
                           au->annexBData.size());
+              delivered = true;
             } catch (...) {
             }
           }
+        }
+        if (delivered) {
+          ++deliveredFrames;
         }
       }
     }

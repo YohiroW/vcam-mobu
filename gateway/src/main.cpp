@@ -39,6 +39,9 @@ void printUsage(const char* argv0) {
             << "  --ipc-pose-port <n>   Loopback UDP pose destination (default: 19850)\n"
             << "  --ipc-ctrl-port <n>   Loopback TCP control listener (default: 19851)\n"
             << "  --frame-shm <name>    Frame control mapping (default: " << vcam::kDefaultFrameShm << ")\n"
+            << "  --no-hud              Stream video without the HUD\n"
+            << "  --hud-dir <path>      Directory containing the built HUD index.html\n"
+            << "  --hud-url <url>       Override the offscreen HUD entry URL\n"
             << "  --width <px>          Initial width (default: 1280)\n"
             << "  --height <px>         Initial height (default: 720)\n"
             << "  --fps <fps>           Target FPS (default: 60)\n"
@@ -97,6 +100,12 @@ int main(int argc, char** argv) {
       }
     } else if (arg == "--frame-shm") {
       cfg.frameShm = nextVal(arg);
+    } else if (arg == "--no-hud") {
+      cfg.enableHud = false;
+    } else if (arg == "--hud-dir") {
+      cfg.hudDir = nextVal(arg);
+    } else if (arg == "--hud-url") {
+      cfg.hudUrl = nextVal(arg);
     } else if (arg == "--encoder") {
       const auto backend = vcam::parseEncoderBackend(nextVal(arg));
       if (!backend.has_value()) {
@@ -125,6 +134,8 @@ int main(int argc, char** argv) {
 
   vcam::GatewayServer server;
   if (!server.start(cfg)) {
+    server.stop();
+    vcam::shutdownHudRuntime();
     return 1;
   }
 
@@ -141,5 +152,6 @@ int main(int argc, char** argv) {
 
   std::cout << "[Gateway] Shutting down...\n";
   server.stop();
+  vcam::shutdownHudRuntime();
   return 0;
 }

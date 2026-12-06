@@ -1,6 +1,9 @@
 #pragma once
 
 #include "vcam/discovery_beacon.hpp"
+#include "vcam/d3d11_hud_compositor.hpp"
+#include "vcam/hud_bridge.hpp"
+#include "vcam/hud_renderer.hpp"
 #include "vcam/ipc_protocol.hpp"
 #include "vcam/mf_h264_encoder.hpp"
 #include "vcam/pose_math.hpp"
@@ -35,6 +38,8 @@ struct GatewayConfig {
   uint16_t ipcPosePort{kIpcPosePort};
   uint16_t ipcCtrlPort{kIpcControlPort};
   std::string frameShm{kDefaultFrameShm};
+  bool enableHud{true};
+  std::string hudDir, hudUrl;
 };
 
 /// Standalone Unreal VCam / PixelStreaming v1 Gateway server.
@@ -64,9 +69,15 @@ private:
   void handleDataChannelBinary(const std::shared_ptr<PeerSession>& session,
                                std::span<const uint8_t> bytes);
   void cleanupPeer(uint64_t playerId);
+  void startHud();
+  void stopHud();
+  void handleHudMessage(const std::string& raw);
+  void flushHudPatchLocked();
+  void releaseHudInput(uint64_t playerId);
+  void sendHudPrompt(const nlohmann::json& command);
 
   void sendWsBinaryJson(const std::shared_ptr<PeerSession>& session, const nlohmann::json& j);
-  void sendDcBinary(const std::shared_ptr<PeerSession>& session,
+  bool sendDcBinary(const std::shared_ptr<PeerSession>& session,
                     const std::vector<uint8_t>& bytes);
   void requestKeyFrame() noexcept;
   void requestResolutionChange(uint32_t width, uint32_t height);
@@ -98,6 +109,15 @@ private:
   DiscoveryBeacon discoveryBeacon_;
   TestPatternSource patternSource_;
   MfH264Encoder encoder_;
+  std::mutex hudMutex_;
+  HudBridge hudBridge_;
+  std::unique_ptr<IHudRenderer> hudRenderer_;
+  D3D11HudCompositor compositor_;
+  uint32_t hudWidth_{}, hudHeight_{};
+  std::optional<uint64_t> touchOwner_;
+  std::unordered_map<int16_t, uint64_t> promptOwners_;
+  std::chrono::steady_clock::time_point lastHudPose_{};
+  uint32_t hudPoseCount_{};
   std::unique_ptr<WebRtcHolder> webrtc_;
 
   // Telemetry state

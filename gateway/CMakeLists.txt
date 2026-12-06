@@ -5,6 +5,8 @@ add_library(vcam_core STATIC
   src/discovery_beacon.cpp
   src/test_pattern_source.cpp
   src/mf_h264_encoder.cpp
+  src/d3d11_hud_compositor.cpp
+  src/hud_bridge.cpp
 )
 
 target_include_directories(vcam_core
@@ -26,6 +28,7 @@ target_link_libraries(vcam_core
     ws2_32
     iphlpapi
     d3d11
+    d3dcompiler
     dxgi
     mfplat
     mf
@@ -51,3 +54,15 @@ target_link_libraries(vcam_gateway
     vcam_core
     LibDataChannel::LibDataChannelStatic
 )
+
+if(VCAM_ENABLE_CEF_HUD)
+  add_library(vcam_hud STATIC src/cef_hud_renderer.cpp src/cef_hud_scheme.cpp)
+  target_link_libraries(vcam_hud PUBLIC vcam_core PRIVATE vcam_cef)
+  add_executable(vcam_hud_helper WIN32 src/cef_hud_helper.cpp)
+  target_link_libraries(vcam_hud_helper PRIVATE vcam_cef)
+  add_dependencies(vcam_hud vcam_hud_helper vcam_cef_runtime)
+else()
+  add_library(vcam_hud STATIC src/hud_renderer_stub.cpp)
+  target_link_libraries(vcam_hud PUBLIC vcam_core)
+endif()
+target_link_libraries(vcam_gateway PRIVATE vcam_hud)

@@ -447,6 +447,7 @@ struct MfH264Encoder::Impl {
   // CPU scratch buffer when converting BGRA -> NV12 on CPU
   std::vector<uint8_t> cpuNv12Scratch;
   ComPtr<ID3D11Texture2D> readbackStaging;
+  uint64_t textureReadbacks{};
   std::vector<uint8_t> readbackPixels, resizedPixels;
 
   // Active Media Foundation MFT
@@ -524,6 +525,7 @@ struct MfH264Encoder::Impl {
     }
     nv12Staging.Reset();
     readbackStaging.Reset();
+    textureReadbacks = 0;
     videoProcessor.Reset();
     vpEnum.Reset();
     videoContext.Reset();
@@ -947,6 +949,7 @@ struct MfH264Encoder::Impl {
       ComPtr<ID3D11DeviceContext> context;
       externalDevice->GetImmediateContext(&context);
       context->CopyResource(readbackStaging.Get(), frame.gpuTexture.Get());
+      ++textureReadbacks;
       D3D11_MAPPED_SUBRESOURCE mapped{};
       if (FAILED(context->Map(readbackStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
         return false;
@@ -1342,6 +1345,10 @@ bool MfH264Encoder::isHardwareAccelerated() const noexcept {
 
 bool MfH264Encoder::isAsyncMft() const noexcept {
   return impl_->isAsync;
+}
+
+EncoderInputStats MfH264Encoder::inputStats() const noexcept {
+  return {impl_->isHardware && impl_->encDeviceMatchesExternal, impl_->textureReadbacks};
 }
 
 uint32_t MfH264Encoder::width() const noexcept {

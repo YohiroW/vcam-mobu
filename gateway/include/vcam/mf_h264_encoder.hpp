@@ -45,6 +45,11 @@ struct AnnexBNalUnit {
   uint8_t nalType{0};
 };
 
+struct EncoderInputStats {
+  bool sameDeviceHardware{};
+  uint64_t textureReadbacks{};
+};
+
 /// Parses 3-byte (00 00 01) and 4-byte (00 00 00 01) Annex-B NAL units.
 std::vector<AnnexBNalUnit> parseAnnexBNalus(std::span<const uint8_t> bitstream);
 
@@ -77,6 +82,7 @@ public:
   const std::string& selectedEncoderName() const noexcept;
   bool isHardwareAccelerated() const noexcept;
   bool isAsyncMft() const noexcept;
+  EncoderInputStats inputStats() const noexcept;
   uint32_t width() const noexcept;
   uint32_t height() const noexcept;
   uint32_t fps() const noexcept;

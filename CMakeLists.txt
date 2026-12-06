@@ -82,6 +82,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(libdatachannel)
 
+option(VCAM_ENABLE_CEF_HUD "Enable CEF OSR Web HUD renderer" ON)
+set(VCAM_CEF_ROOT "" CACHE PATH "Optional pre-extracted CEF binary distribution directory")
+if(VCAM_ENABLE_CEF_HUD)
+  include(cmake/FetchCef.cmake)
+endif()
+
 add_subdirectory(common)
 add_subdirectory(gateway)
 add_subdirectory(plugins/motionbuilder)
