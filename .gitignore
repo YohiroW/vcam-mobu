@@ -2,6 +2,7 @@
 build/
 build-*/
 out/
+/dist/
 .vs/
 .cache/
 CMakeUserPresets.json

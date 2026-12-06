@@ -14,9 +14,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -30,8 +32,8 @@ BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
   return FALSE;
 }
 
-void printUsage(const char* argv0) {
-  std::cout << "Usage: " << argv0 << " [options]\n"
+void printUsage() {
+  std::cout << "Usage: vcam_gateway [options]\n"
             << "  --port <port>         WebSocket signalling port (default: 8080)\n"
             << "  --name <ascii>        Discovery friendly name (default: MobuVCam)\n"
             << "  --streamer <ascii>    WebRTC streamer ID (default: MobuVCam)\n"
@@ -51,13 +53,22 @@ void printUsage(const char* argv0) {
             << "  --height <px>         Initial height (default: 720)\n"
             << "  --fps <fps>           Target FPS (default: 60)\n"
             << "  --bitrate <bps>       Target H.264 bitrate bps (default: 10000000)\n"
+            << "  --stop-event <name>   Shut down when this named Win32 event is signaled\n"
             << "  --duration <sec>      Exit after N seconds, 0 = run until Ctrl+C (default: 0)\n";
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** wideArgv) {
   vcam::GatewayConfig cfg{};
+  const wchar_t* stopEventName = nullptr;
+  std::vector<std::string> argv;
+  for (int i = 0; i < argc; ++i) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wideArgv[i], -1, nullptr, 0, nullptr, nullptr);
+    auto& value = argv.emplace_back(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wideArgv[i], -1, value.data(), size, nullptr, nullptr);
+    value.pop_back();
+  }
 
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
@@ -66,12 +77,19 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << flag << "\n";
         std::exit(2);
       }
-      return argv[++i];
+      return argv[++i].c_str();
     };
 
     if (arg == "--help" || arg == "-h") {
-      printUsage(argv[0]);
+      printUsage();
       return 0;
+    } else if (arg == "--stop-event") {
+      nextVal(arg);
+      stopEventName = wideArgv[i];
+      if (!*stopEventName) {
+        std::cerr << "Empty --stop-event name\n";
+        return 2;
+      }
     } else if (arg == "--port") {
       cfg.wsPort = static_cast<uint16_t>(std::stoul(nextVal(arg)));
     } else if (arg == "--name") {
@@ -161,12 +179,20 @@ int main(int argc, char** argv) {
       cfg.durationSec = static_cast<uint32_t>(std::stoul(nextVal(arg)));
     } else {
       std::cerr << "Unknown argument: " << arg << "\n";
-      printUsage(argv[0]);
+      printUsage();
       return 2;
     }
   }
 
   SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+  std::unique_ptr<void, decltype(&CloseHandle)> stopEvent(nullptr, CloseHandle);
+  if (stopEventName) {
+    stopEvent.reset(CreateEventW(nullptr, TRUE, FALSE, stopEventName));
+    if (!stopEvent) {
+      std::cerr << "Cannot open --stop-event (Win32 error " << GetLastError() << ")\n";
+      return 2;
+    }
+  }
 
   vcam::GatewayServer server;
   if (!server.start(cfg)) {
@@ -177,6 +203,9 @@ int main(int argc, char** argv) {
 
   const auto startTime = std::chrono::steady_clock::now();
   while (!g_stopRequested.load(std::memory_order_acquire)) {
+    if (stopEvent && WaitForSingleObject(stopEvent.get(), 0) == WAIT_OBJECT_0) {
+      break;
+    }
     if (cfg.durationSec > 0) {
       const auto elapsed = std::chrono::steady_clock::now() - startTime;
       if (elapsed >= std::chrono::seconds(cfg.durationSec)) {

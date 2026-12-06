@@ -1396,6 +1396,8 @@ void GatewayServer::broadcastSessionSummary(bool force) {
     releaseHudInput(*lastSessionSummary_->qualityOwnerId);
   }
   lastSessionSummary_ = summary;
+  logLine(std::format("[Session] Clients={} Viewers={} Operator={}", summary.connectedClients,
+                      summary.viewerCount, summary.operatorId.has_value()));
   {
     std::lock_guard lock(hudMutex_);
     hudBridge_.setSessionSummary(summary);

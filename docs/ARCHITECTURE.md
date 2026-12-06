@@ -24,8 +24,12 @@ The system decouples network streaming, hardware video encoding, and HUD composi
    - The mirrored dials are 98 logical pixels wide at the default scale on the tablet and monitor presets, and 64 on Phone Wide. A transparent groove separates the inner fine wheel from the outer preset ring. Both use cyan to identify the active ring during a drag.
    - JSON Bridge v1 starts with `hudReady`, a full state snapshot and viewport metrics, followed by ordered state patches. The gateway routes lens, per-camera aperture, modifiers, transport, takes and bookmark commands over loopback TCP. Joystick vectors travel with pose packets over UDP. The device reports evaluated camera pose, lens, controls, timeline, take list and FBX-backed bookmarks back to the HUD. Naming requests round-trip through the owning phone's native string prompt. [HUD bridge schema](../hud/docs/HUD_BRIDGE_SCHEMA.md)
 
-4. **Stage 4 (Planned — Production Hardening)**
-   - Reconnect resilience, multi-device control policies, curve cleanup, and packaged launcher.
+4. **Stage 4 (Implemented — Production Hardening)**
+   - **4A · Reconnect resilience.** The gateway retires stale peer sessions, reclaims controls and accepts reconnections. The DCC control connection resynchronizes state and the last requested resolution.
+   - **4B · Multi-device control.** `--control-policy queue|lock|first-only` selects transform arbitration. Queue supports forced transfer, lock waits for release, and first-only keeps no waitlist. `--quality-policy operator|first` assigns resize ownership. `--max-clients` limits admission (default 8, 0 unlimited). Client and operator totals come from the same session summary for the HUD, DCC and launcher.
+   - **4C · Curve cleanup and Undo.** The native device records the camera, take, layer and inclusive key interval. `AutoCleanupCurves` triggers cleanup at the end of a recording. `CleanupUnwrapEuler`, `CleanupSmooth` / `CleanupSmoothWindow` (seconds), and `CleanupReduceKeys` / `CleanupPosTolerance` (cm) / `CleanupRotTolerance` (degrees) configure the passes. Manual actions operate on the last recording, loop range or full take. Before/after snapshots implement native Undo/Redo and Restore Raw on the original animation layer.
+   - **4D · Packaged launcher and distribution.** `vcam_launcher.exe` is a DPI-aware C++20 Win32 tray application. It launches the sibling gateway with redirected stdout/stderr, a per-launch manual-reset event passed via `--stop-event`, and a Windows job that contains child processes. Stop or Exit signals the event and allows five seconds for server and CEF shutdown. Unexpected exit retries after 1, 2, then 5 seconds while enabled. The pipe reader appends to `%LOCALAPPDATA%\UnrealVCam\logs\gateway.log` and feeds the rolling UI. The launcher persists validated settings by atomically replacing `launcher_config.json` in the same application data directory.
+   - `scripts/install_mobu_plugin.ps1` selects the matching SDK binary and installs into the host or a per-user search path. `scripts/configure_firewall.ps1` manages program-scoped inbound rules for discovery UDP 6667, signalling TCP and WebRTC UDP. Both helpers support dry runs. `scripts/package_release.ps1` stages an explicit CEF runtime allowlist, built HUD and exact plug-in filenames, hashes the files and produces the portable ZIP. Its smoke test exercises HUD readiness and the stop event and verifies both manifests.
 
 ---
 
@@ -53,7 +57,7 @@ The system decouples network streaming, hardware video encoding, and HUD composi
   2. `0xFF` + raw UTF-16LE `Protocol` (`Direction: 1` `FromStreamer`)
   3. `0x07` + raw UTF-16LE `InitialSettings` JSON
   4. `0x0C 0x01` (`InputControlOwnership = true`)
-  5. `0x00` + `0x01|0x00` (`QualityControlOwnership`: granted only to the first active player to avoid two-phone ping-pong)
+  5. `0x00` + `0x01|0x00` (`QualityControlOwnership`: granted to the resize owner selected by the quality policy)
 - **String encoding asymmetry**:
   - Outbound (`FromStreamer` IDs `1`, `2`, `6`, `7`, `255`): `[1B id][raw UTF-16LE]` (no length prefix, no BOM, no NUL).
   - Inbound `Command` (ID `51` / `0x33`): skip byte 0 (`0x33`) and unconditionally skip bytes `[1..2]` (`Mid(1)` behavior), then decode the remaining even-length bytes as UTF-16LE JSON. Supports both nested lowercase (`{"resolution":{"width":W,"height":H}}`) and dotted keys (`Resolution.Width`, `VCamRequestTransformControl.Force`).

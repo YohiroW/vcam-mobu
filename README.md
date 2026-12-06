@@ -4,6 +4,17 @@ Standalone C++20 Virtual Camera Gateway enabling the official iOS/Android **Unre
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture and audited wire protocol reference.
 
+Stage 4 is complete. It covers reconnect resilience (4A), multi-device control policies (4B), MotionBuilder curve cleanup and Undo (4C), and the packaged launcher and distribution tools (4D).
+
+## Run the Windows release
+
+1. Extract the entire `UnrealVCam-Mobu-<version>-win64.zip` to a permanent folder. Start `vcam_launcher.exe`. The target PC needs the x64 Microsoft Visual C++ runtime.
+2. Close MotionBuilder, select its version, and click **Install MoBu Plugin**. **UserEnv (No Admin)** installs under your user profile. Sign out and back in so new programs inherit the plug-in path. **System** installs into the selected host's plug-in directory and may prompt for elevation. Use System for side-by-side hosts because the user plug-in search path is shared across versions. The packaged `README.txt` lists the included SDK builds.
+3. Choose a fixed **WS port** and click **Configure Windows Firewall**. Approve the elevation prompt. Click **Start Gateway**. Select the LAN address on the same subnet as the phone and use **Copy IP:Port** for manual connection.
+4. In MotionBuilder, add the **Unreal VCam** device, bind a camera and enable **Online** and **Live**. Open **Unreal VCam** on the iPhone or iPad and choose the friendly name.
+
+The launcher displays the active encoder, DCC capture, connected clients, viewers and operator. Minimize to keep it in the notification area. Double-click its icon to restore it or right-click for Start, Stop and Exit. **Stop Gateway** and **Exit** request a clean shutdown. An unexpected exit retries after 1, 2, then 5 seconds when auto-restart is enabled. **Open Log Folder** opens the directory containing `gateway.log`. The launcher saves its settings to `%LOCALAPPDATA%\UnrealVCam\launcher_config.json` and appends gateway output to `logs\gateway.log` under the same directory.
+
 ## Project Structure
 
 - `gateway/` — Standalone C++20 VCam Gateway (`vcam_core` library + `vcam_gateway.exe`)
@@ -12,10 +23,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture and a
   - DataChannel Protocol & Session State (`ARKitTransform`, `Touch*`, `Command`, `VCamStringPromptResponse`)
   - D3D11 Animated Test Pattern & Cross-Vendor Media Foundation H.264 MFT Encoder (`nvenc`, `amf`, `qsv`, `sw`)
 - `common/` — `vcam_ipc` static library for loopback IPC, D3D11 frame sharing, pose filters and camera modifiers
+- `launcher/` — Native C++20 Win32 tray launcher, gateway process supervision, settings and log telemetry
 - `tests/` — Wire protocol, IPC, camera modifiers, WGL frame transport, responsive HUD layout, high-DPI touch and H.264 compositing/encoding tests
 - `plugins/motionbuilder/` — Native OpenReality device and SDK-independent OpenGL frame bridge
 - `cmake/` — CMake modules (`FindMbedTLS.cmake`) and MbedTLS user config bridging `FetchContent` dependencies
-- `scripts/` — MotionBuilder plugin deployment helper (`install_mobu_plugin.ps1`)
+- `scripts/` — Plug-in installation, program-scoped Windows Firewall rules and Windows release packaging
 - `hud/` — Vite, TypeScript and Preact Web HUD. CEF loads the built bundle offline at `vcam://hud/index.html`. The browser preview runs a mock host implementing the same [JSON Bridge v1](hud/docs/HUD_BRIDGE_SCHEMA.md).
 
 ## Build (Windows x64 + VS 2026 / MSVC + Ninja)
@@ -68,6 +80,10 @@ Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. T
 | `--hud-scale <scale>` | Saved preference or `1.00` | Sets the starting HUD scale for this run, from `0.75` to `1.50`. Subsequent adjustments in the HUD update the saved preference. |
 | `--hud-dir <path>` | Auto-detect | Directory containing the built HUD's `index.html` and assets. The gateway checks beside the executable and in the project layout. |
 | `--hud-url <url>` | `vcam://hud/index.html` | Overrides the CEF entry URL, for example with a local Vite dev server. |
+| `--control-policy <policy>` | `queue` | `queue` promotes waiting operators and permits forced takeover. `lock` queues requests until the operator leaves. `first-only` grants the first available claim and keeps no waitlist. |
+| `--quality-policy <policy>` | `operator` | `operator` gives resize ownership to the current operator, falling back to the first connected device. `first` keeps resize ownership with the earliest connected device. |
+| `--max-clients <n>` | `8` | Maximum concurrent clients. Use `0` for unlimited. |
+| `--stop-event <name>` | Unset | A named Win32 manual-reset event. Signaling it shuts down the gateway and HUD helper when running without a console. |
 | `--ipc-pose-port <port>` | `19850` | Loopback UDP pose destination |
 | `--ipc-ctrl-port <port>` | `19851` | Loopback TCP NDJSON listener |
 | `--frame-shm <name>` | `Local\UnrealVCamMobu_FrameCtrl_v1` | Named frame control mapping shared with the producer |
@@ -80,9 +96,10 @@ Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. T
 ## Connecting iPhone / iPad Unreal VCam App
 
 1. Ensure your iOS device and Windows PC are on the same LAN subnet (e.g. `192.168.2.x`).
-2. **Windows Firewall**: If your active LAN adapter is on a `Public` network profile, allow inbound UDP `6667`, TCP `8080`, and WebRTC UDP traffic for `vcam_gateway.exe` (run in an elevated PowerShell):
+2. Preview the three program-scoped inbound firewall rules. Run the second command in an elevated PowerShell to apply them. Pass the configured signalling port. Reapply after moving the gateway or changing the port, or pass `-Remove` to uninstall the rules.
    ```powershell
-   New-NetFirewallRule -DisplayName "Unreal VCam Gateway" -Direction Inbound -Program (Resolve-Path .\build\gateway\vcam_gateway.exe).Path -Action Allow -Profile Any
+   .\scripts\configure_firewall.ps1 -WsPort 8080 -DryRun
+   .\scripts\configure_firewall.ps1 -WsPort 8080
    ```
 3. Launch `vcam_gateway.exe` and open **Unreal VCam** on iPhone/iPad:
    - `MobuVCam` should appear automatically via LAN discovery, or connect manually to `<PC_LAN_IP>:8080`.
@@ -115,6 +132,14 @@ Close MotionBuilder before deployment. The installer defaults to the 2026 instal
 .\scripts\install_mobu_plugin.ps1 -BuildDir .\build
 ```
 
+The installer accepts `-MobuVersion 2024|2026|All`, `-Mode UserEnv|System`, `-PluginDir` for a matching DLL directory, and `-Uninstall`. `All` detects installed hosts and needs a matching SDK build for each. With no arguments the development installer retains its 2026 System destination. UserEnv installs in `%LOCALAPPDATA%\UnrealVCam\MotionBuilder<version>` and manages that directory in the user's `MOTIONBUILDER_PLUGIN_PATH`. Preview changes with `-DryRun` or `-WhatIf`. To upgrade a conflicting DLL, close the host, uninstall the old version in the same mode, then install the replacement.
+
+```powershell
+.\scripts\install_mobu_plugin.ps1 -MobuVersion 2026 -Mode UserEnv -DryRun
+.\scripts\install_mobu_plugin.ps1 -MobuVersion 2026 -Mode UserEnv
+.\scripts\install_mobu_plugin.ps1 -MobuVersion 2026 -Mode UserEnv -Uninstall
+```
+
 For an external plugin directory, set the search path in the shell that starts MotionBuilder. The SDK also supports adding the directory under **Settings → Preferences → SDK**. For a development install, `-Symlink` points to the build output and `-IncludePdb` includes debug symbols. On Windows, creating symlinks can require Developer Mode or elevation. The installer refuses conflicting files. Adjust the executable path below if MotionBuilder is installed elsewhere.
 
 ```powershell
@@ -139,6 +164,22 @@ $env:MOTIONBUILDER_PLUGIN_PATH = (@($pluginDir, $env:MOTIONBUILDER_PLUGIN_PATH) 
 | Tracking | Press and hold **HOLD** to clutch, then release to resume. A quick tap locks the clutch and a second tap unlocks it. **ZERO** recenters position and heading. **KILL ROLL** levels the camera. **SCALE** adjusts translation per axis and stabilization. |
 | Timeline and recording | Expand **TIMELINE** to scrub, step frames, jump to the ends, play, pause or toggle looping. Arm device recording in MotionBuilder and tap **REC** to record into the active take. Stop recording, disable **Live**, and scrub the take to inspect the camera curves. |
 | Takes and bookmarks | Open **TAKES** to switch takes or create one. New take and bookmark names use the iPhone's native `StringPrompt`. In **BOOKMARKS**, save or recall a camera pose and lens settings, or step between bookmarks using the **BM** arrows. Saving the scene persists the bookmarks and current selection in the `.fbx`. |
+
+## Clean recorded camera curves
+
+In the device's **Curve Cleanup** panel, **AutoCleanupCurves** cleans the recorded interval when recording stops. **CleanupUnwrapEuler** is enabled by default. Enable **CleanupSmooth** to apply zero-phase smoothing over **CleanupSmoothWindow** seconds (default 0.06). Enable **CleanupReduceKeys** to simplify translation and rotation within **CleanupPosTolerance** (0.25 cm) and **CleanupRotTolerance** (0.15 degrees). Smoothing and reduction start disabled.
+
+Use **Clean Last Rec** for the most recent recording or **Clean Full Take** for the camera's current take and animation layer. **Clean Loop Range** is available as a device property action. Select an unlocked layer. Each edit supports native Undo and Redo. **Restore Raw** restores the original keys from the most recent cleanup to its original take and layer.
+
+## Build a release ZIP
+
+Build the HUD, gateway, native launcher, CEF helper and 2026 plug-in first. From the repository root, run PowerShell 7.2 or later.
+
+```powershell
+pwsh -NoProfile -File scripts/package_release.ps1 -Version 0.1.0 -SmokeTest
+```
+
+The script writes the extracted folder and ZIP under `dist/` with a quick-start guide and relative SHA-256 checksums. It accepts `-BuildDir`, `-HudDistDir`, and `-OutDir`. To include the 2024 plug-in, build `build-2024/plugins/motionbuilder/or_vcam_mobu.dll` or pass `-Mobu2024PluginDir`. The smoke test previews both setup helpers, runs the packaged HUD and stop-event checks outside the build tree, and verifies the staged and archived payloads.
 
 ## Plugin IPC & Bridge API
 

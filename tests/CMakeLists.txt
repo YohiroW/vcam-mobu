@@ -1,3 +1,8 @@
+add_executable(vcam_launcher_tests test_launcher_config.cpp)
+target_compile_options(vcam_launcher_tests PRIVATE /W4 /utf-8)
+target_link_libraries(vcam_launcher_tests PRIVATE vcam_launcher_core shell32)
+add_test(NAME vcam_launcher_tests COMMAND vcam_launcher_tests)
+
 add_executable(vcam_protocol_tests
   test_protocol.cpp
 )

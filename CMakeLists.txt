@@ -90,5 +90,6 @@ endif()
 
 add_subdirectory(common)
 add_subdirectory(gateway)
+add_subdirectory(launcher)
 add_subdirectory(plugins/motionbuilder)
 add_subdirectory(tests)
