@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <variant>
 
@@ -17,6 +18,15 @@ struct VCamPoseStats {
   double poseHz{};
   uint64_t packets{};
 };
+
+struct VCamRecordRange {
+  HdlFBPlugTemplate<FBCamera> camera;
+  HdlFBPlugTemplate<FBTake> take;
+  HdlFBPlugTemplate<FBAnimationLayer> layer;
+  FBTime start, stop;
+  bool valid() const { return camera.Ok() && take.Ok() && layer.Ok(); }
+};
+struct CurveSnapshot;
 
 class ORDeviceVCam : public FBDevice {
   FBDeviceDeclare(ORDeviceVCam, FBDevice);
@@ -33,6 +43,16 @@ public:
   FBPropertyVector3d AxisScale;
   FBPropertyDouble PositionCutoff, RotationCutoff;
   FBPropertyString BookmarksJson;
+  FBPropertyBool AutoCleanupCurves, CleanupUnwrapEuler, CleanupSmooth, CleanupReduceKeys;
+  FBPropertyDouble CleanupSmoothWindow, CleanupPosTolerance, CleanupRotTolerance;
+  FBPropertyAction CleanLastRec, CleanFullTake, CleanLoopRange, RestoreRaw;
+  void cleanupLastRecordedRange();
+  void cleanupFullTake();
+  void cleanupLoopRange();
+  void restoreRaw();
+  bool hasRecordedRange() const { return lastRecordRange_.valid(); }
+  bool hasCleanupBackup() const;
+  const std::string& cleanupSummary() const { return cleanupSummary_; }
   FBCamera* camera();
   // Camera configuration and modifier commands are called on the UI thread.
   bool hasCameraInterest();
@@ -52,7 +72,11 @@ private:
   void onSync(HISender, HKEvent);
   void onRender(HISender, HKEvent);
   void updateCameraBinding();
-  void applyCameraUpdates();
+  bool applyCameraUpdates();
+  void publishCleanupProperties();
+  void trackRecordedKey(FBCamera* camera, FBTake* take, FBTime time);
+  void finishRecording();
+  void cleanupRange(const VCamRecordRange& range);
   void clearPoseStream(); // called with sampleMutex_ held
   void updateInformation();
   void updateGatewayStatus(const vcam::ipc::GatewayStatus& status);
@@ -90,6 +114,10 @@ private:
     Sample sample;
   };
   std::deque<CameraKey> pendingKeys_;
+  VCamRecordRange activeRecordRange_, lastRecordRange_;
+  bool wasRecording_{}, activeRecordHasKeys_{};
+  std::shared_ptr<const CurveSnapshot> lastCleanupBackup_;
+  std::string cleanupSummary_;
   uint64_t lastRecorded_{};
   vcam::UdpPoseReceiver poses_;
   vcam::CameraModifierChain modifiers_;

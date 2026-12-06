@@ -1,4 +1,5 @@
 add_library(vcam_ipc STATIC
+  src/curve_cleanup.cpp
   src/one_euro_filter.cpp
   src/camera_modifiers.cpp
   src/ipc_protocol.cpp

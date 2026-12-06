@@ -139,6 +139,7 @@ bool ORDeviceVCam::FBCreate() {
   FBPropertyPublish(this, PositionCutoff, "Position Cutoff", nullptr, nullptr);
   FBPropertyPublish(this, RotationCutoff, "Rotation Cutoff", nullptr, nullptr);
   FBPropertyPublish(this, BookmarksJson, "Bookmarks JSON", nullptr, nullptr);
+  publishCleanupProperties();
   CaptureMode.SetMinMax(0, 2, true, true);
   Width.SetMinMax(320, 3840, true, true);
   Height.SetMinMax(320, 3840, true, true);
@@ -541,12 +542,6 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   }
   const Sample pose{{local(3, 0), local(3, 1), local(3, 2)}, {r[0], r[1], r[2]}, ++sampleSequence_, true};
   const bool live = Live;
-  FBTake* take = nullptr;
-  FBTime time;
-  if (live && target && RecordMode && player_.IsRecording) {
-    take = system_.CurrentTake;
-    time = system_.LocalTime;
-  }
   std::lock_guard lock(sampleMutex_);
   if (!active_ || resetStream_ || pendingTeleport_) {
     return;
@@ -567,19 +562,23 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   }
   pendingMatrix_ = node;
   pendingCamera_ = target;
-  if (take) {
-    pendingKeys_.push_back({target, take, time, pose});
+  if (target && RecordMode && player_.IsRecording) {
+    pendingKeys_.push_back({target, system_.CurrentTake, system_.LocalTime, pose});
   }
 }
 
-void ORDeviceVCam::applyCameraUpdates() {
+bool ORDeviceVCam::applyCameraUpdates() {
   FBCamera* sampledCamera;
   FBMatrix world;
   std::deque<CameraKey> keys;
+  bool recording;
   {
     std::lock_guard lock(sampleMutex_);
+    // Observe transport and drain the queue together. A final sync sample
+    // cannot land in a new span after idle has already closed this recording.
+    recording = player_.IsRecording;
     if (!pendingCamera_ && pendingKeys_.empty()) {
-      return;
+      return recording;
     }
     sampledCamera = pendingCamera_;
     pendingCamera_ = nullptr;
@@ -588,7 +587,7 @@ void ORDeviceVCam::applyCameraUpdates() {
   }
   auto* target = camera();
   if (!target) {
-    return;
+    return recording;
   }
   if (target == sampledCamera && Live) {
     target->SetMatrix(world, kModelTransformation, true);
@@ -600,8 +599,10 @@ void ORDeviceVCam::applyCameraUpdates() {
       target->Rotation.SetAnimated(true);
       target->Translation.GetAnimationNode()->KeyAdd(key.time, key.sample.translation.data());
       target->Rotation.GetAnimationNode()->KeyAdd(key.time, key.sample.rotation.data());
+      trackRecordedKey(target, take, key.time);
     }
   }
+  return recording;
 }
 
 bool ORDeviceVCam::AnimationNodeNotify(FBAnimationNode* node, FBEvaluateInfo* info) {
@@ -646,7 +647,11 @@ void ORDeviceVCam::DeviceIONotify(kDeviceIOs action, FBDeviceNotifyInfo& info) {
 
 void ORDeviceVCam::onIdle(HISender, HKEvent) {
   updateCameraBinding();
-  applyCameraUpdates();
+  const bool recording = applyCameraUpdates();
+  if (!recording && (wasRecording_ || activeRecordHasKeys_)) {
+    finishRecording();
+  }
+  wasRecording_ = recording;
   if (!active_) {
     updateInformation();
     return;

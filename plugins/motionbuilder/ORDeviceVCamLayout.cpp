@@ -62,6 +62,9 @@ bool ORDeviceVCamLayout::FBCreate() {
   SetBorder("Modifiers & Filtering", kFBEmbossBorder, true, true, 1, 0, 90, 0);
   buildCameraGroup();
   buildModifierGroup();
+  place(*this, "Curve Cleanup", cleanupGroup_, 282, left(4), right(-4), 150);
+  SetBorder("Curve Cleanup", kFBEmbossBorder, true, true, 1, 0, 90, 0);
+  buildCleanupGroup();
   refresh(nullptr, nullptr);
   setCallbacks(true);
   return true;
@@ -132,6 +135,37 @@ void ORDeviceVCamLayout::buildModifierGroup() {
   place(group, "Reset", reset_, 118, middle(2), right(-6));
 }
 
+void ORDeviceVCamLayout::buildCleanupGroup() {
+  auto& group = cleanupGroup_;
+  button(autoCleanup_, "Auto Cleanup", kFBCheckbox);
+  button(unwrap_, "Unwrap Euler", kFBCheckbox);
+  button(smooth_, "Smooth", kFBCheckbox);
+  button(reduce_, "Reduce Keys", kFBCheckbox);
+  place(group, "AutoCleanup", autoCleanup_, 14, left(6), left(110));
+  place(group, "Unwrap", unwrap_, 14, left(112), middle(-2));
+  place(group, "Smooth", smooth_, 14, middle(2), middle(96));
+  place(group, "Reduce", reduce_, 14, middle(100), right(-6));
+
+  label(group, windowLabel_, "Smooth (s)", 40, 84);
+  number(window_, 4.3, 0, 0.5, 0.005, 0.05);
+  place(group, "Window", window_, 40, left(88), middle(-6));
+  label(group, posToleranceLabel_, "Pos Tol (cm)", 66, 84);
+  number(posTolerance_, 4.3, 0, 10, 0.01, 0.1);
+  place(group, "PosTolerance", posTolerance_, 66, left(88), middle(-6));
+  rotToleranceLabel_.Caption = "Rot Tol (deg)";
+  place(group, "RotTolLabel", rotToleranceLabel_, 66, middle(2), middle(86));
+  number(rotTolerance_, 4.3, 0, 10, 0.01, 0.1);
+  place(group, "RotTolerance", rotTolerance_, 66, middle(88), right(-6));
+
+  button(cleanLast_, "Clean Last Rec", kFBPushButton);
+  button(cleanFull_, "Clean Full Take", kFBPushButton);
+  button(restore_, "Restore Raw", kFBPushButton);
+  place(group, "CleanLast", cleanLast_, 92, left(6), left(108));
+  place(group, "CleanFull", cleanFull_, 92, left(112), left(216));
+  place(group, "Restore", restore_, 92, left(220), left(324));
+  place(group, "Result", cleanupSummary_, 118, left(6), right(-6));
+}
+
 void ORDeviceVCamLayout::setCallbacks(bool add) {
   auto bind = [&](FBPropertyEvent& event, FBCallback callback) {
     if (add) {
@@ -143,7 +177,10 @@ void ORDeviceVCamLayout::setCallbacks(bool add) {
   for (auto* event : {&cameras_.OnChange, &modes_.OnChange, &width_.OnChange, &height_.OnChange,
                       &fps_.OnChange, &scale_.OnChange, &posCutoff_.OnChange, &rotCutoff_.OnChange,
                       &create_.OnClick, &detach_.OnClick, &autoDetach_.OnClick, &forceShm_.OnClick,
-                      &hold_.OnClick, &killRoll_.OnClick, &zero_.OnClick, &reset_.OnClick}) {
+                      &hold_.OnClick, &killRoll_.OnClick, &zero_.OnClick, &reset_.OnClick,
+                      &autoCleanup_.OnClick, &unwrap_.OnClick, &smooth_.OnClick, &reduce_.OnClick,
+                      &cleanLast_.OnClick, &cleanFull_.OnClick, &restore_.OnClick,
+                      &window_.OnChange, &posTolerance_.OnChange, &rotTolerance_.OnChange}) {
     bind(*event, (FBCallback)&ORDeviceVCamLayout::onControl);
   }
   bind(OnIdle, (FBCallback)&ORDeviceVCamLayout::refresh);
@@ -208,6 +245,20 @@ void ORDeviceVCamLayout::refresh(HISender, HKEvent) {
   sync(killRoll_.State, bool(device_->KillRoll), lastKillRoll_);
   sync(forceShm_.State, bool(device_->ForceShm), lastForceShm_);
   sync(autoDetach_.State, bool(device_->AutoDetachInterest), lastAutoDetach_);
+  autoCleanup_.State = bool(device_->AutoCleanupCurves);
+  unwrap_.State = bool(device_->CleanupUnwrapEuler);
+  smooth_.State = bool(device_->CleanupSmooth);
+  reduce_.State = bool(device_->CleanupReduceKeys);
+  sync(window_.Value, double(device_->CleanupSmoothWindow), lastWindow_);
+  sync(posTolerance_.Value, double(device_->CleanupPosTolerance), lastPosTolerance_);
+  sync(rotTolerance_.Value, double(device_->CleanupRotTolerance), lastRotTolerance_);
+  window_.Enabled = bool(device_->CleanupSmooth);
+  posTolerance_.Enabled = bool(device_->CleanupReduceKeys);
+  rotTolerance_.Enabled = bool(device_->CleanupReduceKeys);
+  cleanLast_.Enabled = device_->hasRecordedRange();
+  cleanFull_.Enabled = device_->camera() != nullptr;
+  restore_.Enabled = device_->hasCleanupBackup();
+  setCaption(cleanupSummary_, device_->cleanupSummary());
 
   auto* camera = device_->camera();
   const bool hasInterest = device_->hasCameraInterest();
@@ -304,6 +355,26 @@ void ORDeviceVCamLayout::onControl(HISender sender, HKEvent) {
     device_->zeroOut();
   } else if (source == reset_.GetHIObject()) {
     device_->resetModifiers();
+  } else if (source == autoCleanup_.GetHIObject()) {
+    device_->AutoCleanupCurves = autoCleanup_.State != 0;
+  } else if (source == unwrap_.GetHIObject()) {
+    device_->CleanupUnwrapEuler = unwrap_.State != 0;
+  } else if (source == smooth_.GetHIObject()) {
+    device_->CleanupSmooth = smooth_.State != 0;
+  } else if (source == reduce_.GetHIObject()) {
+    device_->CleanupReduceKeys = reduce_.State != 0;
+  } else if (source == window_.GetHIObject()) {
+    device_->CleanupSmoothWindow = window_.Value;
+  } else if (source == posTolerance_.GetHIObject()) {
+    device_->CleanupPosTolerance = posTolerance_.Value;
+  } else if (source == rotTolerance_.GetHIObject()) {
+    device_->CleanupRotTolerance = rotTolerance_.Value;
+  } else if (source == cleanLast_.GetHIObject()) {
+    device_->cleanupLastRecordedRange();
+  } else if (source == cleanFull_.GetHIObject()) {
+    device_->cleanupFullTake();
+  } else if (source == restore_.GetHIObject()) {
+    device_->restoreRaw();
   }
   device_->notifyStateChanged();
   refreshing_ = false;

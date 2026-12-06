@@ -23,6 +23,11 @@ target_link_libraries(vcam_ipc_tests PRIVATE vcam_ipc)
 add_test(NAME vcam_ipc_tests COMMAND vcam_ipc_tests)
 set_tests_properties(vcam_ipc_tests PROPERTIES TIMEOUT 40)
 
+add_executable(vcam_curve_cleanup_tests test_curve_cleanup.cpp)
+target_compile_options(vcam_curve_cleanup_tests PRIVATE /W4 /utf-8)
+target_link_libraries(vcam_curve_cleanup_tests PRIVATE vcam_ipc)
+add_test(NAME vcam_curve_cleanup_tests COMMAND vcam_curve_cleanup_tests)
+
 add_executable(vcam_reconnect_tests test_reconnect_resilience.cpp)
 target_compile_options(vcam_reconnect_tests PRIVATE /W4 /utf-8)
 target_link_libraries(vcam_reconnect_tests PRIVATE vcam_gateway_server LibDataChannel::LibDataChannelStatic)
