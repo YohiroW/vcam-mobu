@@ -1,4 +1,5 @@
 #include "vcam/camera_modifiers.hpp"
+#include "VCamLensRecorder.h"
 #include "VCamPoseControls.h"
 #include "vcam/ipc_protocol.hpp"
 #include "vcam/shared_frame_ipc.hpp"
@@ -494,6 +495,125 @@ void sharedFrames() {
   require(poll() == FrameStatus::Fresh && reader.generation() > generation && reader.timestampHns() == 99,
           "reader recovers across producer restart");
 }
+
+void lensRecorder() {
+  LensRecorder rec;
+  std::vector<LensKeyWrite> writes;
+  rec.begin(0, {35.0, 250.0, 2.8}, {false, false, false});
+  require(rec.active(), "lens recorder active after begin");
+  require(!rec.isChannelRecording(LensChannel::FocalLength) &&
+              !rec.isChannelRecording(LensChannel::FocusDistance) &&
+              !rec.isChannelRecording(LensChannel::Aperture),
+          "unanimated channels stay inactive at start");
+
+  rec.recordTick(0, writes);
+  rec.recordTick(100, writes);
+  rec.recordTick(200, writes);
+  require(writes.empty(), "advancing ticks emits no lens keys before a parameter changes");
+
+  // HudBridge repeats unchanged focus/aperture values alongside a focal length edit.
+  rec.applyParams(300, {50.0, 250.0, 2.8}, writes);
+  require(rec.isChannelRecording(LensChannel::FocalLength), "focal channel activates on change");
+  require(!rec.isChannelRecording(LensChannel::FocusDistance) && !rec.isChannelRecording(LensChannel::Aperture),
+          "unchanged repeated focus and aperture remain inactive");
+  require(writes.size() == 3, "focal edit backfills start and last tick before writing current key");
+  require(writes[0].channel == LensChannel::FocalLength && writes[0].timeTick == 0 &&
+              writes[0].value == 35.0 && !writes[0].clearBefore,
+          "backfill key at startTick holds prior baseline");
+  require(writes[1].channel == LensChannel::FocalLength && writes[1].timeTick == 200 &&
+              writes[1].value == 35.0 && writes[1].clearBefore && writes[1].clearAfterTick == 0,
+          "backfill key at lastTick holds prior baseline and clears intermediate range");
+  require(writes[2].channel == LensChannel::FocalLength && writes[2].timeTick == 300 &&
+              writes[2].value == 50.0 && writes[2].clearBefore && writes[2].clearAfterTick == 200,
+          "current focal key writes new value and clears from lastTick");
+
+  writes.clear();
+  rec.recordTick(400, writes);
+  rec.recordTick(500, writes);
+  require(writes.size() == 2, "subsequent forward ticks emit active channel keys");
+  require(writes[0].timeTick == 400 && writes[0].value == 50.0 && writes[0].clearBefore &&
+              writes[0].clearAfterTick == 300,
+          "forward tick 400 clears after 300");
+  require(writes[1].timeTick == 500 && writes[1].value == 50.0 && writes[1].clearBefore &&
+              writes[1].clearAfterTick == 400,
+          "forward tick 500 clears after 400");
+
+  writes.clear();
+  rec.recordTick(500, writes);
+  rec.applyParams(500, {50.0, 250.0, 2.8}, writes);
+  require(writes.empty(), "stationary duplicate tick/value writes are suppressed");
+
+  // Loop wrap-around clears forward protection at wrap, then resumes clearing on forward progression.
+  rec.recordTick(0, writes);
+  rec.recordTick(100, writes);
+  require(writes.size() == 2, "loop wrap emits wrap key and forward key");
+  require(writes[0].timeTick == 0 && writes[0].value == 50.0 && !writes[0].clearBefore,
+          "loop wrap back to t=0 does not clear forward keys");
+  require(writes[1].timeTick == 100 && writes[1].value == 50.0 && writes[1].clearBefore &&
+              writes[1].clearAfterTick == 0,
+          "forward tick after loop wrap clears between 0 and 100");
+
+  // Independent late activation of focus and aperture backfills from startTick=0 and lastTick=100,
+  // alongside the already-active focal channel advancing to t=250.
+  writes.clear();
+  rec.applyParams(250, {50.0, 400.0, 4.0}, writes);
+  require(rec.isChannelRecording(LensChannel::FocusDistance) &&
+              rec.isChannelRecording(LensChannel::Aperture),
+          "focus and aperture activate independently on change");
+  require(writes.size() == 7, "active focal writes t=250 and newly activated channels emit start, last, and current keys");
+  require(writes[0].channel == LensChannel::FocalLength && writes[0].timeTick == 250 &&
+              writes[0].value == 50.0 && writes[0].clearBefore && writes[0].clearAfterTick == 100,
+          "already-active focal channel advances to t=250");
+  require(writes[1].channel == LensChannel::FocusDistance && writes[1].timeTick == 0 &&
+              writes[1].value == 250.0 && !writes[1].clearBefore &&
+              writes[2].timeTick == 100 && writes[2].value == 250.0 && writes[2].clearBefore &&
+              writes[3].timeTick == 250 && writes[3].value == 400.0 && writes[3].clearBefore,
+          "focus backfill and edit keys match expected sequence");
+  require(writes[4].channel == LensChannel::Aperture && writes[4].timeTick == 0 &&
+              writes[4].value == 2.8 && !writes[4].clearBefore &&
+              writes[5].timeTick == 100 && writes[5].value == 2.8 && writes[5].clearBefore &&
+              writes[6].timeTick == 250 && writes[6].value == 4.0 && writes[6].clearBefore,
+          "aperture backfill and edit keys match expected sequence");
+
+  rec.end();
+  require(!rec.active(), "end resets lens recorder active state");
+
+  // Pre-animated focal channel records immediately from tick 0 and keeps baseline on refreshIdleBaseline.
+  writes.clear();
+  rec.begin(10, {24.0, 250.0, 2.8}, {true, false, false});
+  rec.refreshIdleBaseline(10, {85.0, 600.0, 5.6}, {true, false, false});
+  require(rec.channelValue(LensChannel::FocalLength) == 24.0,
+          "refreshIdleBaseline does not clobber already-recording focal channel");
+  require(rec.channelValue(LensChannel::FocusDistance) == 600.0 &&
+              rec.channelValue(LensChannel::Aperture) == 5.6,
+          "refreshIdleBaseline updates un-recorded channels while stationary at startTick");
+  rec.recordTick(10, writes);
+  rec.recordTick(20, writes);
+  require(writes.size() == 2 && writes[0].channel == LensChannel::FocalLength &&
+              writes[0].timeTick == 10 && writes[0].value == 24.0 && !writes[0].clearBefore &&
+              writes[1].timeTick == 20 && writes[1].value == 24.0 && writes[1].clearBefore &&
+              writes[1].clearAfterTick == 10,
+          "pre-animated channel emits keys from the first tick");
+  rec.end();
+
+  // Same-tick applyParams after recordTick(300) still backfills hold at prevTick=200.
+  writes.clear();
+  rec.begin(0, {35.0, 250.0, 2.8}, {false, false, false});
+  rec.recordTick(0, writes);
+  rec.recordTick(100, writes);
+  rec.recordTick(200, writes);
+  rec.recordTick(300, writes);
+  require(writes.empty(), "no keys before parameter change even at tick 300");
+  rec.applyParams(300, {85.0, 250.0, 2.8}, writes);
+  require(writes.size() == 3 &&
+              writes[0].channel == LensChannel::FocalLength && writes[0].timeTick == 0 &&
+              writes[0].value == 35.0 && !writes[0].clearBefore &&
+              writes[1].channel == LensChannel::FocalLength && writes[1].timeTick == 200 &&
+              writes[1].value == 35.0 && writes[1].clearBefore && writes[1].clearAfterTick == 0 &&
+              writes[2].channel == LensChannel::FocalLength && writes[2].timeTick == 300 &&
+              writes[2].value == 85.0 && writes[2].clearBefore && writes[2].clearAfterTick == 200,
+          "same-tick applyParams backfills prior hold at prevTick");
+}
 } // namespace
 
 int main() {
@@ -507,7 +627,8 @@ int main() {
     udp();
     tcp();
     sharedFrames();
-    std::cout << "PASS: pose wire, filters, modifiers, UDP, TCP reconnect, DXGI and SHM frames\n";
+    lensRecorder();
+    std::cout << "PASS: pose wire, filters, modifiers, lens recorder, UDP, TCP reconnect, DXGI and SHM frames\n";
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

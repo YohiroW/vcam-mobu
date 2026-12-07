@@ -1,6 +1,7 @@
 """Run with mobupy for cleanup and persistence, or in the Python Editor for live binding too."""
 
 import json
+import math
 import os
 import tempfile
 import time
@@ -33,6 +34,7 @@ def run():
         for name, expected in CLEANUP_DEFAULTS.items():
             prop = device.PropertyList.Find(name)
             assert prop is not None and prop.Data == expected, name
+        check_lens_animation(fb, device)
         check_curve_cleanup(fb, device)
     except BaseException:
         device.FBDelete()
@@ -41,6 +43,7 @@ def run():
         run_on_idle(fb, check_binding(fb, device))
     elif fresh_standalone:
         check_bookmark_persistence(fb, device)
+        check_lens_fbx_persistence(fb)
     else:
         device.FBDelete()
 
@@ -70,6 +73,159 @@ def check_bookmark_persistence(fb, device):
         loaded.FBDelete()
     print("PASS: bookmark collection and selection survive FBX save/load")
     print("PASS: all seven curve cleanup settings survive FBX save/load")
+
+
+def _proj_fov_deg(fb, camera):
+    matrix = fb.FBMatrix()
+    camera.GetCameraMatrix(matrix, fb.FBCameraMatrixType.kFBProjection)
+    hfov = 2.0 * math.degrees(math.atan(1.0 / matrix[0]))
+    vfov = 2.0 * math.degrees(math.atan(1.0 / matrix[5]))
+    return hfov, vfov
+
+
+def check_lens_animation(fb, device):
+    system = fb.FBSystem()
+    player = fb.FBPlayerControl()
+    original_take, original_time = system.CurrentTake, system.LocalTime
+    out_nodes = {node.Name: node for node in device.AnimationNodeOutGet().Nodes}
+    for name in ("Translation", "Rotation", "FocalLength", "FocusDistance", "Aperture"):
+        assert name in out_nodes, f"Missing output animation node: {name}"
+
+    def at(seconds):
+        t = fb.FBTime()
+        t.SetSecondDouble(seconds)
+        return t
+
+    camera = fb.FBCamera("Lens regression camera")
+    take = fb.FBTake("Lens regression take")
+    system.Scene.Takes.append(take)
+    system.CurrentTake = take
+    try:
+        camera.FrameSizeMode = fb.FBCameraFrameSizeMode.kFBFrameSizeFixedResolution
+        camera.ResolutionMode = fb.FBCameraResolutionMode.kFBResolutionCustom
+        camera.ResolutionWidth = 1280
+        camera.ResolutionHeight = 720
+        camera.FilmBackType = fb.FBCameraFilmBackType.kFBFilmBackCustom
+        camera.FilmSizeWidth = 24.0 / 25.4
+        camera.FilmSizeHeight = 13.5 / 25.4
+        camera.ApertureMode = fb.FBCameraApertureMode.kFBApertureFocalLength
+        camera.FocalLength.SetAnimated(True)
+        focal_node = camera.FocalLength.GetAnimationNode()
+        assert focal_node is not None
+        for sec, val in ((0.0, 35.0), (1.0, 35.0), (1.016, 85.0), (2.0, 85.0)):
+            focal_node.KeyAdd(at(sec), [val], fb.FBInterpolation.kFBInterpolationLinear)
+
+        camera.FocusDistanceSource = fb.FBCameraFocusDistanceSource.kFBFocusDistanceSpecificDistance
+        camera.FocusSpecificDistance.SetAnimated(True)
+        focus_node = camera.FocusSpecificDistance.GetAnimationNode()
+        assert focus_node is not None
+        focus_node.KeyAdd(at(0.0), [100.0], fb.FBInterpolation.kFBInterpolationLinear)
+        focus_node.KeyAdd(at(2.0), [500.0], fb.FBInterpolation.kFBInterpolationLinear)
+
+        # Verify legacy non-animatable "VCam Aperture" can be upgraded while preserving its value.
+        old_ap = camera.PropertyCreate("VCam Aperture", fb.FBPropertyType.kFBPT_double, "Number", False, True, None)
+        old_ap.Data = 4.5
+        assert not old_ap.IsAnimatable()
+        preserved = old_ap.Data
+        camera.PropertyRemove(old_ap)
+        ap = camera.PropertyCreate("VCam Aperture", fb.FBPropertyType.kFBPT_double, "Number", True, True, None)
+        ap.Data = preserved
+        assert ap.IsAnimatable() and abs(ap.Data - 4.5) < 1e-6
+        ap.SetAnimated(True)
+        ap_node = ap.GetAnimationNode()
+        assert ap_node is not None
+        ap_node.KeyAdd(at(0.0), [2.8], fb.FBInterpolation.kFBInterpolationLinear)
+        ap_node.KeyAdd(at(2.0), [8.0], fb.FBInterpolation.kFBInterpolationLinear)
+
+        player.Goto(at(0.5))
+        system.Scene.Evaluate()
+        assert abs(camera.FocalLength.Data - 35.0) < 1e-4, camera.FocalLength.Data
+        hfov_wide, vfov_wide = _proj_fov_deg(fb, camera)
+        expected_wide = 2.0 * math.degrees(math.atan(24.0 / (2.0 * 35.0)))
+        assert abs(hfov_wide - expected_wide) < 0.05, (hfov_wide, expected_wide)
+
+        player.Goto(at(1.0))
+        system.Scene.Evaluate()
+        assert abs(camera.FocusSpecificDistance.Data - 300.0) < 1e-4, camera.FocusSpecificDistance.Data
+        assert abs(ap.Data - 5.4) < 1e-4, ap.Data
+
+        player.Goto(at(1.5))
+        system.Scene.Evaluate()
+        assert abs(camera.FocalLength.Data - 85.0) < 1e-4, camera.FocalLength.Data
+        hfov_tele, vfov_tele = _proj_fov_deg(fb, camera)
+        expected_tele = 2.0 * math.degrees(math.atan(24.0 / (2.0 * 85.0)))
+        assert abs(hfov_tele - expected_tele) < 0.05, (hfov_tele, expected_tele)
+        assert hfov_wide > hfov_tele + 15.0 and vfov_wide > vfov_tele + 10.0
+        print("PASS: device lens animation nodes, linear focal/focus/aperture curves, and projection FOV playback")
+    finally:
+        system.CurrentTake = original_take
+        player.Goto(original_time)
+        camera.FBDelete()
+        take.FBDelete()
+
+
+def check_lens_fbx_persistence(fb):
+    system = fb.FBSystem()
+    player = fb.FBPlayerControl()
+    app = fb.FBApplication()
+    assert app.FileNew()
+    camera = fb.FBCamera("PersistedLensCam")
+    camera.FrameSizeMode = fb.FBCameraFrameSizeMode.kFBFrameSizeFixedResolution
+    camera.ResolutionMode = fb.FBCameraResolutionMode.kFBResolutionCustom
+    camera.ResolutionWidth = 1280
+    camera.ResolutionHeight = 720
+    camera.FilmBackType = fb.FBCameraFilmBackType.kFBFilmBackCustom
+    camera.FilmSizeWidth = 24.0 / 25.4
+    camera.FilmSizeHeight = 13.5 / 25.4
+    camera.ApertureMode = fb.FBCameraApertureMode.kFBApertureFocalLength
+    camera.FocalLength.SetAnimated(True)
+    camera.FocusDistanceSource = fb.FBCameraFocusDistanceSource.kFBFocusDistanceSpecificDistance
+    camera.FocusSpecificDistance.SetAnimated(True)
+    ap = camera.PropertyCreate("VCam Aperture", fb.FBPropertyType.kFBPT_double, "Number", True, True, None)
+    ap.SetAnimated(True)
+
+    def at(seconds):
+        t = fb.FBTime()
+        t.SetSecondDouble(seconds)
+        return t
+
+    camera.FocalLength.GetAnimationNode().KeyAdd(at(0.0), [24.0], fb.FBInterpolation.kFBInterpolationLinear)
+    camera.FocalLength.GetAnimationNode().KeyAdd(at(2.0), [85.0], fb.FBInterpolation.kFBInterpolationLinear)
+    camera.FocusSpecificDistance.GetAnimationNode().KeyAdd(at(0.0), [120.0], fb.FBInterpolation.kFBInterpolationLinear)
+    camera.FocusSpecificDistance.GetAnimationNode().KeyAdd(at(2.0), [480.0], fb.FBInterpolation.kFBInterpolationLinear)
+    ap.GetAnimationNode().KeyAdd(at(0.0), [2.0], fb.FBInterpolation.kFBInterpolationLinear)
+    ap.GetAnimationNode().KeyAdd(at(2.0), [11.0], fb.FBInterpolation.kFBInterpolationLinear)
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "lens_anim.fbx")
+        assert app.FileSave(path)
+        assert app.FileNew()
+        assert app.FileOpen(path)
+        loaded = fb.FBFindModelByLabelName("PersistedLensCam")
+        assert loaded is not None
+        assert loaded.ApertureMode == fb.FBCameraApertureMode.kFBApertureFocalLength
+        assert loaded.FocalLength.IsAnimated()
+        assert loaded.FocusSpecificDistance.IsAnimated()
+        loaded_ap = loaded.PropertyList.Find("VCam Aperture")
+        assert loaded_ap is not None and loaded_ap.IsAnimatable() and loaded_ap.IsAnimated()
+
+        player.Goto(at(0.0))
+        system.Scene.Evaluate()
+        hfov0, _ = _proj_fov_deg(fb, loaded)
+        assert abs(loaded.FocalLength.Data - 24.0) < 1e-4
+
+        player.Goto(at(1.0))
+        system.Scene.Evaluate()
+        assert abs(loaded.FocusSpecificDistance.Data - 300.0) < 1e-4
+        assert abs(loaded_ap.Data - 6.5) < 1e-4
+
+        player.Goto(at(2.0))
+        system.Scene.Evaluate()
+        hfov2, _ = _proj_fov_deg(fb, loaded)
+        assert abs(loaded.FocalLength.Data - 85.0) < 1e-4
+        assert hfov0 > hfov2 + 30.0
+        loaded.FBDelete()
+    print("PASS: animated focal length, focus distance, aperture, and projection FOV survive FBX save/load")
 
 
 def sdk_matrix(fb, xyz, xzy):
