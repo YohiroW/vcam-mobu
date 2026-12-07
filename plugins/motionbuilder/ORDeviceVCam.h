@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ORVCamCapture.h"
+#include "VCamLensRecorder.h"
 #include "vcam/camera_modifiers.hpp"
 #include "vcam/ipc_protocol.hpp"
 #include <fbsdk/fbsdk.h>
@@ -77,6 +78,11 @@ private:
   void trackRecordedKey(FBCamera* camera, FBTake* take, FBTime time);
   void finishRecording();
   void cleanupRange(const VCamRecordRange& range);
+  void applyLensParams(FBCamera& target, const vcam::ipc::SetCameraParams& params);
+  void publishLensSample(FBCamera& target);
+  void ensureLensRecorder(FBCamera& target, FBTake* take, FBTime time);
+  void writeLensKeys(FBCamera& target, const std::vector<vcam::LensKeyWrite>& writes, bool applyLive);
+  void endLensRecording();
   void clearPoseStream(); // called with sampleMutex_ held
   void updateInformation();
   void updateGatewayStatus(const vcam::ipc::GatewayStatus& status);
@@ -92,14 +98,20 @@ private:
 
   FBSystem system_;
   FBPlayerControl player_;
-  FBAnimationNode *translation_{}, *rotation_{};
+  FBAnimationNode *translation_{}, *rotation_{}, *focalLength_{}, *focusDistance_{}, *aperture_{};
   struct Sample {
     std::array<double, 3> translation{}, rotation{};
     uint64_t sequence{};
     bool valid{};
   };
+  struct LensSample {
+    double focalLengthMm{}, focusDistance{}, aperture{};
+    uint64_t sequence{};
+    bool valid{};
+  };
   std::mutex sampleMutex_;
   Sample sample_;
+  LensSample lensSample_;
   VCamPoseStats poseStats_;
   using Clock = std::chrono::steady_clock;
   Clock::time_point lastPacketTime_{}, rateStart_{};
@@ -116,9 +128,13 @@ private:
   std::deque<CameraKey> pendingKeys_;
   VCamRecordRange activeRecordRange_, lastRecordRange_;
   bool wasRecording_{}, activeRecordHasKeys_{};
+  vcam::LensRecorder lensRecorder_;
+  HdlFBPlugTemplate<FBCamera> lensRecordCamera_;
+  HdlFBPlugTemplate<FBTake> lensRecordTake_;
+  HdlFBPlugTemplate<FBAnimationLayer> lensRecordLayer_;
   std::shared_ptr<const CurveSnapshot> lastCleanupBackup_;
   std::string cleanupSummary_;
-  uint64_t lastRecorded_{};
+  uint64_t lastRecorded_{}, lastLensRecorded_{};
   vcam::UdpPoseReceiver poses_;
   vcam::CameraModifierChain modifiers_;
   vcam::IpcPosePacket lastControls_;
@@ -127,7 +143,7 @@ private:
   std::optional<vcam::ipc::BookmarkInfo> pendingTeleport_; // protected by sampleMutex_
   std::atomic_bool localFlight_{};
   std::atomic<float> moveSpeed_{1}, lookSpeed_{1};
-  uint64_t sampleSequence_{};
+  uint64_t sampleSequence_{}, lensSequence_{};
   uint64_t lastSequence_{};
   FBCamera* configuredCamera_{};
   int configuredWidth_{}, configuredHeight_{};

@@ -46,6 +46,50 @@ FBMatrix cameraNodeMatrix(const Matrix& optical, const PositionCm& position) {
 
 constexpr char apertureProperty[] = "VCam Aperture";
 
+double readApertureValue(FBCamera& camera, double fallback = 2.8) {
+  if (auto* aperture = camera.PropertyList.Find(apertureProperty);
+      aperture && aperture->GetPropertyType() == kFBPT_double) {
+    double value = fallback;
+    aperture->GetData(&value, sizeof(value));
+    return value;
+  }
+  return fallback;
+}
+
+bool isApertureAnimated(FBCamera& camera) {
+  auto* aperture = camera.PropertyList.Find(apertureProperty);
+  return aperture && aperture->GetPropertyType() == kFBPT_double && aperture->IsAnimatable() &&
+         static_cast<FBPropertyAnimatable*>(aperture)->IsAnimated();
+}
+
+FBPropertyAnimatable* ensureAnimatableAperture(FBCamera& camera, const double* setValue = nullptr) {
+  FBProperty* prop = camera.PropertyList.Find(apertureProperty);
+  if (prop) {
+    if (prop->GetPropertyType() != kFBPT_double) {
+      return nullptr;
+    }
+    if (!prop->IsAnimatable()) {
+      double existing = 2.8;
+      prop->GetData(&existing, sizeof(existing));
+      camera.PropertyRemove(prop);
+      prop = camera.PropertyCreate(apertureProperty, kFBPT_double, ANIMATIONNODE_TYPE_NUMBER, true, true);
+      if (prop && prop->GetPropertyType() == kFBPT_double && !setValue) {
+        prop->SetData(&existing);
+      }
+    }
+  } else {
+    prop = camera.PropertyCreate(apertureProperty, kFBPT_double, ANIMATIONNODE_TYPE_NUMBER, true, true);
+  }
+  if (!prop || prop->GetPropertyType() != kFBPT_double || !prop->IsAnimatable()) {
+    return nullptr;
+  }
+  if (setValue) {
+    double value = *setValue;
+    prop->SetData(&value);
+  }
+  return static_cast<FBPropertyAnimatable*>(prop);
+}
+
 void readPose(FBMatrix& world, FBMatrix& rotation, ipc::BookmarkInfo& result) {
   FBMatrix optical;
   for (int i = 0; i < 3; ++i) {
@@ -74,10 +118,7 @@ void readCamera(FBCamera& camera, ipc::BookmarkInfo& result) {
   result.filmWidthMm = camera.FilmSizeWidth * mmPerInch;
   result.filmHeightMm = camera.FilmSizeHeight * mmPerInch;
   result.focusDistance = camera.FocusSpecificDistance;
-  if (auto* aperture = camera.PropertyList.Find(apertureProperty);
-      aperture && aperture->GetPropertyType() == kFBPT_double) {
-    aperture->GetData(&result.aperture, sizeof(result.aperture));
-  }
+  result.aperture = readApertureValue(camera, result.aperture);
 }
 
 void setLens(FBCamera& camera, const ipc::SetCameraParams& p) {
@@ -95,14 +136,7 @@ void setLens(FBCamera& camera, const ipc::SetCameraParams& p) {
     camera.FocusSpecificDistance = p.focusDistance;
   }
   if (p.aperture > 0) {
-    auto* aperture = camera.PropertyList.Find(apertureProperty);
-    if (!aperture) {
-      aperture = camera.PropertyCreate(apertureProperty, kFBPT_double, ANIMATIONNODE_TYPE_NUMBER, false, true);
-    }
-    if (aperture && aperture->GetPropertyType() == kFBPT_double) {
-      double value = p.aperture;
-      aperture->SetData(&value);
-    }
+    ensureAnimatableAperture(camera, &p.aperture);
   }
 }
 
@@ -153,6 +187,9 @@ bool ORDeviceVCam::FBCreate() {
 
   translation_ = AnimationNodeOutCreate(0, "Translation", ANIMATIONNODE_TYPE_LOCAL_TRANSLATION);
   rotation_ = AnimationNodeOutCreate(1, "Rotation", ANIMATIONNODE_TYPE_LOCAL_ROTATION);
+  focalLength_ = AnimationNodeOutCreate(2, "FocalLength", ANIMATIONNODE_TYPE_NUMBER);
+  focusDistance_ = AnimationNodeOutCreate(3, "FocusDistance", ANIMATIONNODE_TYPE_NUMBER);
+  aperture_ = AnimationNodeOutCreate(4, "Aperture", ANIMATIONNODE_TYPE_NUMBER);
   FBTime period;
   period.SetSecondDouble(1.0 / 60);
   SamplingPeriod = period;
@@ -200,6 +237,9 @@ bool ORDeviceVCam::start() {
   active_ = true;
   bookmarksLoaded_ = false;
   Status = "Waiting for gateway";
+  if (auto* target = camera()) {
+    publishLensSample(*target);
+  }
   updateInformation();
   return true;
 }
@@ -212,7 +252,10 @@ void ORDeviceVCam::stop() {
     std::lock_guard lock(sampleMutex_);
     clearPoseStream();
     pendingTeleport_.reset();
+    lensSample_ = {};
+    lastLensRecorded_ = 0;
   }
+  endLensRecording();
   {
     std::lock_guard lock(captureMutex_);
     capture_.stop();
@@ -431,9 +474,30 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
     return lastControls_.joystickMove != std::array<float, 3>{} ||
            lastControls_.joystickLook != std::array<float, 2>{};
   };
+  auto appendLensOnlyKeyLocked = [&](FBCamera* target, FBTake* currentTake, FBTime nowTime) {
+    if (!target || !active_ || resetStream_) {
+      return;
+    }
+    if (!pendingKeys_.empty()) {
+      const auto& back = pendingKeys_.back();
+      if (!back.sample.valid && back.camera == target && back.take == currentTake &&
+          back.time.Get() == nowTime.Get()) {
+        return;
+      }
+    }
+    pendingKeys_.push_back({target, currentTake, nowTime, Sample{}});
+  };
   // Let a short dropout bridge evaluation ticks. A lost neutral packet must not fly indefinitely.
   if (!received && (!(lastControls_.flags & kHasControl) || !sticksActive() ||
       now - lastInput_ > std::chrono::milliseconds(250))) {
+    if (RecordMode && player_.IsRecording) {
+      if (auto* target = camera()) {
+        FBTake* currentTake = system_.CurrentTake;
+        const FBTime nowTime = system_.LocalTime;
+        std::lock_guard lock(sampleMutex_);
+        appendLensOnlyKeyLocked(target, currentTake, nowTime);
+      }
+    }
     return;
   }
   CameraModifierParams device;
@@ -514,6 +578,9 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
         sample_.valid = poseStats_.valid = false;
         pendingCamera_ = nullptr;
       }
+      if (RecordMode && player_.IsRecording) {
+        appendLensOnlyKeyLocked(camera(), system_.CurrentTake, system_.LocalTime);
+      }
       return;
     }
   }
@@ -552,6 +619,9 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   if (!live) {
     sample_.valid = false;
     pendingCamera_ = nullptr;
+    if (RecordMode && player_.IsRecording) {
+      appendLensOnlyKeyLocked(target, system_.CurrentTake, system_.LocalTime);
+    }
     return;
   }
   sample_ = pose;
@@ -567,6 +637,123 @@ void ORDeviceVCam::onSync(HISender, HKEvent) {
   }
 }
 
+void ORDeviceVCam::endLensRecording() {
+  lensRecorder_.end();
+  lensRecordCamera_ = nullptr;
+  lensRecordTake_ = nullptr;
+  lensRecordLayer_ = nullptr;
+}
+
+void ORDeviceVCam::ensureLensRecorder(FBCamera& target, FBTake* take, FBTime time) {
+  if (!take) {
+    endLensRecording();
+    return;
+  }
+  FBAnimationLayer* layer = take->GetLayer(take->GetCurrentLayer());
+  const LensValues current{target.FocalLength, target.FocusSpecificDistance, readApertureValue(target)};
+  const LensAnimatedFlags animated{
+      target.ApertureMode == kFBApertureFocalLength && target.FocalLength.IsAnimated(),
+      target.FocusSpecificDistance.IsAnimated(),
+      isApertureAnimated(target),
+  };
+  if (!lensRecorder_.active() || !lensRecordCamera_.Ok() || lensRecordCamera_() != &target ||
+      !lensRecordTake_.Ok() || lensRecordTake_() != take ||
+      !lensRecordLayer_.Ok() || lensRecordLayer_() != layer) {
+    lensRecordCamera_ = &target;
+    lensRecordTake_ = take;
+    lensRecordLayer_ = layer;
+    lensRecorder_.begin(time.Get(), current, animated);
+  } else if (!player_.IsPlaying) {
+    lensRecorder_.refreshIdleBaseline(time.Get(), current, animated);
+  }
+}
+
+void ORDeviceVCam::writeLensKeys(FBCamera& target, const std::vector<LensKeyWrite>& writes, bool applyLive) {
+  std::optional<double> liveFocal, liveFocus, liveAperture;
+  for (const auto& w : writes) {
+    FBPropertyAnimatable* prop = nullptr;
+    switch (w.channel) {
+      case LensChannel::FocalLength:
+        if (target.ApertureMode != kFBApertureFocalLength) {
+          target.ApertureMode = kFBApertureFocalLength;
+        }
+        prop = &target.FocalLength;
+        liveFocal = w.value;
+        break;
+      case LensChannel::FocusDistance:
+        if (target.FocusDistanceSource != kFBFocusDistanceSpecificDistance) {
+          target.FocusDistanceSource = kFBFocusDistanceSpecificDistance;
+        }
+        prop = &target.FocusSpecificDistance;
+        liveFocus = w.value;
+        break;
+      case LensChannel::Aperture:
+        prop = ensureAnimatableAperture(target);
+        liveAperture = w.value;
+        break;
+    }
+    if (!prop) {
+      continue;
+    }
+    prop->SetAnimated(true);
+    FBAnimationNode* node = prop->GetAnimationNode();
+    if (!node) {
+      continue;
+    }
+    if (w.clearBefore && w.timeTick > w.clearAfterTick) {
+      if (FBFCurve* curve = node->FCurve) {
+        curve->KeyDelete(FBTime(w.clearAfterTick), FBTime(w.timeTick), false);
+      }
+    }
+    double value = w.value;
+    node->KeyAdd(FBTime(w.timeTick), &value, kFBInterpolationLinear);
+  }
+  if (applyLive) {
+    if (liveFocal) {
+      target.FocalLength = *liveFocal;
+    }
+    if (liveFocus) {
+      target.FocusSpecificDistance = *liveFocus;
+    }
+    if (liveAperture) {
+      ensureAnimatableAperture(target, &*liveAperture);
+    }
+  }
+}
+
+void ORDeviceVCam::publishLensSample(FBCamera& target) {
+  const double focal = target.FocalLength;
+  const double focus = target.FocusSpecificDistance;
+  const double aperture = readApertureValue(target);
+  std::lock_guard lock(sampleMutex_);
+  if (!lensSample_.valid || focal != lensSample_.focalLengthMm || focus != lensSample_.focusDistance ||
+      aperture != lensSample_.aperture) {
+    lensSample_.focalLengthMm = focal;
+    lensSample_.focusDistance = focus;
+    lensSample_.aperture = aperture;
+    lensSample_.sequence = ++lensSequence_;
+    lensSample_.valid = true;
+  }
+}
+
+void ORDeviceVCam::applyLensParams(FBCamera& target, const ipc::SetCameraParams& p) {
+  const bool recordingNow = RecordMode && player_.IsRecording;
+  FBTake* take = system_.CurrentTake;
+  const FBTime nowTime = system_.LocalTime;
+  if (recordingNow && take) {
+    ensureLensRecorder(target, take, nowTime);
+  }
+  setLens(target, p);
+  publishLensSample(target);
+  if (recordingNow && take && lensRecorder_.active()) {
+    std::vector<LensKeyWrite> writes;
+    lensRecorder_.applyParams(nowTime.Get(), {p.focalLengthMm, p.focusDistance, p.aperture}, writes);
+    if (!writes.empty()) {
+      writeLensKeys(target, writes, true);
+    }
+  }
+}
+
 bool ORDeviceVCam::applyCameraUpdates() {
   FBCamera* sampledCamera;
   FBMatrix world;
@@ -577,9 +764,6 @@ bool ORDeviceVCam::applyCameraUpdates() {
     // Observe transport and drain the queue together. A final sync sample
     // cannot land in a new span after idle has already closed this recording.
     recording = player_.IsRecording;
-    if (!pendingCamera_ && pendingKeys_.empty()) {
-      return recording;
-    }
     sampledCamera = pendingCamera_;
     pendingCamera_ = nullptr;
     world = pendingMatrix_;
@@ -587,38 +771,67 @@ bool ORDeviceVCam::applyCameraUpdates() {
   }
   auto* target = camera();
   if (!target) {
+    endLensRecording();
     return recording;
   }
   if (target == sampledCamera && Live) {
     target->SetMatrix(world, kModelTransformation, true);
   }
   FBTake* take = system_.CurrentTake;
+  if (recording && RecordMode && take) {
+    ensureLensRecorder(*target, take, keys.empty() ? system_.LocalTime : keys.front().time);
+  }
+  const bool canRecordLens = RecordMode && (recording || !keys.empty()) && lensRecorder_.active();
+  std::vector<LensKeyWrite> lensWrites;
   for (auto& key : keys) {
     if (key.camera == target && key.take == take) {
-      target->Translation.SetAnimated(true);
-      target->Rotation.SetAnimated(true);
-      target->Translation.GetAnimationNode()->KeyAdd(key.time, key.sample.translation.data());
-      target->Rotation.GetAnimationNode()->KeyAdd(key.time, key.sample.rotation.data());
-      trackRecordedKey(target, take, key.time);
+      if (key.sample.valid) {
+        target->Translation.SetAnimated(true);
+        target->Rotation.SetAnimated(true);
+        target->Translation.GetAnimationNode()->KeyAdd(key.time, key.sample.translation.data());
+        target->Rotation.GetAnimationNode()->KeyAdd(key.time, key.sample.rotation.data());
+        trackRecordedKey(target, take, key.time);
+      }
+      if (canRecordLens) {
+        ensureLensRecorder(*target, take, key.time);
+        lensRecorder_.recordTick(key.time.Get(), lensWrites);
+      }
     }
+  }
+  if (!lensWrites.empty()) {
+    writeLensKeys(*target, lensWrites, recording && RecordMode);
+  }
+  if (!recording || !RecordMode) {
+    endLensRecording();
   }
   return recording;
 }
 
 bool ORDeviceVCam::AnimationNodeNotify(FBAnimationNode* node, FBEvaluateInfo* info) {
   Sample sample;
+  LensSample lens;
   {
     std::lock_guard lock(sampleMutex_);
     sample = sample_;
+    lens = lensSample_;
   }
-  if (!active_ || !Live || !sample.valid) {
+  if (!active_ || !Live) {
     return false;
   }
   if (node == translation_) {
-    return node->WriteData(sample.translation.data(), info);
+    return sample.valid && node->WriteData(sample.translation.data(), info);
   }
   if (node == rotation_) {
-    return node->WriteData(sample.rotation.data(), info);
+    return sample.valid && node->WriteData(sample.rotation.data(), info);
+  }
+  if (node == focalLength_) {
+    return lens.valid && node->WriteData(&lens.focalLengthMm, info);
+  }
+  if (node == focusDistance_) {
+    return lens.valid && node->WriteData(&lens.focusDistance, info);
+  }
+  if (node == aperture_) {
+    return lens.valid && node->WriteData(&lens.aperture, info);
   }
   return false;
 }
@@ -628,20 +841,44 @@ void ORDeviceVCam::DeviceIONotify(kDeviceIOs action, FBDeviceNotifyInfo& info) {
     return;
   }
   Sample sample;
+  LensSample lens;
+  bool recordPose = false;
+  bool recordLens = false;
   {
     std::lock_guard lock(sampleMutex_);
-    if (!sample_.valid || lastRecorded_ == sample_.sequence) {
-      return;
+    if (sample_.valid && lastRecorded_ != sample_.sequence) {
+      sample = sample_;
+      lastRecorded_ = sample.sequence;
+      recordPose = true;
     }
-    sample = sample_;
-    lastRecorded_ = sample.sequence;
+    if (lensSample_.valid && lastLensRecorded_ != lensSample_.sequence) {
+      lens = lensSample_;
+      lastLensRecorded_ = lens.sequence;
+      recordLens = true;
+    }
+  }
+  if (!recordPose && !recordLens) {
+    return;
   }
   auto time = info.GetLocalTime();
-  if (auto* node = translation_->GetAnimationToRecord()) {
-    node->KeyAdd(time, sample.translation.data());
+  if (recordPose) {
+    if (auto* node = translation_->GetAnimationToRecord()) {
+      node->KeyAdd(time, sample.translation.data());
+    }
+    if (auto* node = rotation_->GetAnimationToRecord()) {
+      node->KeyAdd(time, sample.rotation.data());
+    }
   }
-  if (auto* node = rotation_->GetAnimationToRecord()) {
-    node->KeyAdd(time, sample.rotation.data());
+  if (recordLens) {
+    if (auto* node = focalLength_->GetAnimationToRecord()) {
+      node->KeyAdd(time, &lens.focalLengthMm, kFBInterpolationLinear);
+    }
+    if (auto* node = focusDistance_->GetAnimationToRecord()) {
+      node->KeyAdd(time, &lens.focusDistance, kFBInterpolationLinear);
+    }
+    if (auto* node = aperture_->GetAnimationToRecord()) {
+      node->KeyAdd(time, &lens.aperture, kFBInterpolationLinear);
+    }
   }
 }
 
@@ -680,6 +917,9 @@ void ORDeviceVCam::onIdle(HISender, HKEvent) {
         Status = "Invalid gateway message";
       }
     }
+  }
+  if (auto* target = camera()) {
+    publishLensSample(*target);
   }
   updateInformation();
   if (!connected_) {
@@ -741,7 +981,7 @@ void ORDeviceVCam::handle(const nlohmann::json& j) {
   } else if (type == ipc::SetCameraParams::type) {
     const auto p = j.get<ipc::SetCameraParams>();
     if (auto* target = camera()) {
-      setLens(*target, p);
+      applyLensParams(*target, p);
     }
   } else if (type == ipc::SetModifiers::type) {
     const auto p = j.get<ipc::SetModifiers>();
@@ -782,6 +1022,9 @@ void ORDeviceVCam::transport(const ipc::Transport& command) {
     RecordMode = true;
     // IPC v1 records into the current take unless a named destination was supplied.
     player_.Record(true);
+    if (auto* target = camera(); target && RecordMode && player_.IsRecording) {
+      ensureLensRecorder(*target, system_.CurrentTake, system_.LocalTime);
+    }
   } else if (action == "play") {
     player_.Play();
   } else if (action == "stop" || action == "pause") {
@@ -899,7 +1142,7 @@ void ORDeviceVCam::handleBookmarkAction(const ipc::BookmarkAction& command) {
       sample_.valid = false;
     }
     if (target) {
-      setLens(*target, {it->focalLengthMm, it->filmWidthMm, it->filmHeightMm, it->focusDistance, it->aperture});
+      applyLensParams(*target, {it->focalLengthMm, it->filmWidthMm, it->filmHeightMm, it->focusDistance, it->aperture});
       const auto& q = it->orientationQuat;
       FBMatrix optical;
       FBQuaternionToMatrix(optical, FBQuaternion(q[0], q[1], q[2], q[3]));
@@ -929,7 +1172,11 @@ ipc::MobuState ORDeviceVCam::readState() {
     state.panDeg = live.eulerDeg[0];
     state.tiltDeg = live.eulerDeg[1];
     state.rollDeg = live.eulerDeg[2];
-    state.fovDeg = target->FieldOfView;
+    if (target->ApertureMode == kFBApertureFocalLength && live.focalLengthMm > 0 && live.filmWidthMm > 0) {
+      state.fovDeg = 2.0 * std::atan2(live.filmWidthMm / 2.0, live.focalLengthMm) * (180.0 / std::numbers::pi);
+    } else {
+      state.fovDeg = target->FieldOfView;
+    }
   }
   const auto rate = player_.GetTransportFps();
   FBTime time = system_.LocalTime;
