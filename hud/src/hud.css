@@ -933,6 +933,8 @@ select,
 }
 .actions {
   justify-self: end;
+  font-size: 10px;
+  font-weight: 700;
 }
 .sticks-toggle[aria-pressed='true'] {
   color: var(--cyan);
@@ -972,8 +974,6 @@ select,
   align-items: center;
   gap: 5px;
   padding: 0 clamp(6px, 0.55cqw, 10px);
-  font-size: 10px;
-  font-weight: 700;
   letter-spacing: 0.045em;
   white-space: nowrap;
 }
@@ -988,8 +988,10 @@ select,
 }
 .bm-step {
   border-left: 1px solid var(--hair);
-  font: 600 10px var(--mono);
   height: 100%;
+}
+:root[lang='en'] .bm-step {
+  font: 600 10px var(--mono);
 }
 .bm-step .icon {
   width: 12px;
@@ -1218,8 +1220,10 @@ select,
   .timeline-pill b {
     font-size: 12px;
   }
-  .actions button {
+  .actions {
     font-size: 9px;
+  }
+  .actions button {
     padding: 0 6px;
   }
   .safe[data-bar-tight='true'] .actions button {
@@ -1405,6 +1409,7 @@ select,
 :root[lang='zh-CN'] .dial-caption,
 :root[lang='zh-CN'] .signal,
 :root[lang='zh-CN'] .actions button,
+:root[lang='zh-CN'] .bm-step,
 :root[lang='zh-CN'] .panel h2,
 :root[lang='zh-CN'] .dial-badge span {
   letter-spacing: 0.02em;

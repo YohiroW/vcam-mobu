@@ -34,6 +34,20 @@ function checkCentered(box, width, label) {
   check(Math.abs(offset) < 1, label + ' off center by ' + offset + ' px')
 }
 
+function checkBookmarkTypography() {
+  const bookmark = getComputedStyle(one('.bm-step'))
+  if (document.documentElement.lang === 'zh-CN') {
+    const zero = getComputedStyle(one('.actions [data-action="zero"]'))
+    for (const property of ['fontFamily', 'fontWeight', 'fontSize', 'letterSpacing']) {
+      check(bookmark[property] === zero[property],
+        `Bookmark ${property} is ${bookmark[property]}, expected ${zero[property]}`)
+    }
+  } else {
+    check(bookmark.fontFamily.includes('monospace') && bookmark.fontWeight === '600' && bookmark.fontSize === '10px',
+      'English BM label lost its monospace styling')
+  }
+}
+
 function inspect(width, height, scale) {
   check(one('.readouts.collapsed button[aria-expanded="false"]'), 'Expected collapsed camera parameters')
   const clusters = all('.readouts,.status,.rail,.dial,.stick-pad,.panel,.sequencer,.pose,.timeline-pill,.actions')
@@ -156,6 +170,7 @@ async function audit({ width, height, scale }) {
     'Wrong logical viewport ' + rect('.screen').width + ' × ' + rect('.screen').height)
   let minPanelClear = 100
   check(Number(one('.safe').style.getPropertyValue('--ui-scale')) === scale, 'Wrong UI scale')
+  checkBookmarkTypography()
   const baseline = inspect(width, height, scale)
   await auditReadouts(width, height)
   const dialWidth = rect('.dial-left').width
