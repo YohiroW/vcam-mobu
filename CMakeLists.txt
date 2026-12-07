@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(unreal_vcam_mobu
+project(vcam-mobu
   VERSION 0.1.0
   DESCRIPTION "Standalone C++20 Unreal VCam Gateway & MotionBuilder Bridge"
   LANGUAGES C CXX

@@ -1,4 +1,4 @@
-# unreal_vcam_mobu
+# vcam-mobu
 
 Standalone C++20 Virtual Camera Gateway enabling the official iOS/Android **Unreal VCam** app to connect directly to non-Unreal DCCs, starting with **Autodesk MotionBuilder 2024–2026** on Windows x64.
 
