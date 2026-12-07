@@ -195,6 +195,18 @@ if ($SmokeTest -and (Test-Within $build $stage)) {
 [void][IO.Directory]::CreateDirectory($stage)
 $preserveBackup = $false
 try {
+    Stage-File (Join-Path $repo 'LICENSE') 'LICENSE'
+    Stage-File (Join-Path $repo 'THIRD_PARTY_NOTICES.txt') 'THIRD_PARTY_NOTICES.txt'
+    $licenseManifest = Join-Path $build 'release-licenses.txt'
+    if (!(Test-Path -LiteralPath $licenseManifest -PathType Leaf)) {
+        throw 'Reconfigure the CEF-enabled gateway build to generate release-licenses.txt.'
+    }
+    foreach ($notice in (Import-Csv -LiteralPath $licenseManifest -Delimiter '|')) {
+        if ($notice.File -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
+            throw "Invalid license filename in release-licenses.txt: $($notice.File)"
+        }
+        Stage-File $notice.Source "licenses/$($notice.File)"
+    }
     foreach ($file in $runtime) {
         Stage-File (Join-Path $build "gateway\$file") $file
     }
@@ -207,6 +219,9 @@ try {
     }
     if (!(Test-Path -LiteralPath (Join-Path $hud 'index.html') -PathType Leaf)) {
         throw 'Build the HUD first with pnpm --dir hud build.'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $hud 'THIRD_PARTY_LICENSES.md') -PathType Leaf)) {
+        throw 'Rebuild the HUD with pnpm --dir hud build to include its third-party licenses.'
     }
     foreach ($file in (Get-ChildItem -LiteralPath $hud -Recurse -Force -File)) {
         Stage-File $file.FullName ('hud/' + [IO.Path]::GetRelativePath($hud, $file.FullName).Replace('\','/'))

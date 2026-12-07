@@ -13,6 +13,9 @@ function(vcam_configure_cef)
     FetchContent_MakeAvailable(vcam_cef)
     set(CEF_ROOT "${vcam_cef_SOURCE_DIR}")
   endif()
+  # The Windows packager reads the notices from the dependencies used by this build.
+  configure_file("${CMAKE_CURRENT_LIST_DIR}/release-licenses.txt.in"
+    "${CMAKE_BINARY_DIR}/release-licenses.txt" @ONLY)
   set(USE_SANDBOX OFF)
   set(USE_ATL OFF)
   set(CEF_RUNTIME_LIBRARY_FLAG "/MD" CACHE INTERNAL "CRT used only by the CEF wrapper" FORCE)

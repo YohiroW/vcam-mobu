@@ -1,0 +1,22 @@
+Unreal VCam for MotionBuilder
+
+The repository's original code is licensed under the accompanying MIT LICENSE.
+Epic Games distributes the Unreal VCam app separately through the app stores.
+Autodesk distributes MotionBuilder and the OpenReality SDK separately.
+
+This Windows distribution includes the following third-party components.
+Their original license texts and Chromium's third-party credits are in licenses/.
+
+Chromium Embedded Framework (CEF) and its bundled runtime
+  See licenses/CEF-LICENSE.txt and licenses/Chromium-CREDITS.html.
+
+libdatachannel and libjuice (Mozilla Public License 2.0)
+  Source for the MPL-covered components in this release is available at:
+  https://github.com/paullouisageneau/libdatachannel/tree/v0.24.9
+  https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e
+
+The gateway also includes libsrtp, plog, usrsctp, Mbed TLS and nlohmann/json.
+Mbed TLS is used under its Apache License 2.0 option.
+
+The web HUD includes Preact. Its license and copyright notice are provided in
+hud/THIRD_PARTY_LICENSES.md alongside the compiled HUD.

@@ -107,3 +107,5 @@ If you built all three versions offered by the launcher, package them together w
 ```
 
 Omit `-MobuVersions` to package the available builds. Use `-BuildDir` for the gateway/launcher build, `-HudDistDir` for the HUD, and `-Mobu2024PluginDir`, `-Mobu2025PluginDir`, `-Mobu2026PluginDir` or `-Mobu2027PluginDir` for DLLs built elsewhere. Each DLL goes into its own `plugins/mobu<year>/` folder. The extracted folder and ZIP under `dist/` (or `-OutDir`) include a list of the packaged years and SHA-256 checksums. The smoke test previews installation for every included DLL, runs the packaged HUD and gateway stop-event checks, and verifies the ZIP.
+
+The packager copies the project's `LICENSE`, `THIRD_PARTY_NOTICES.txt`, the license files from the native dependency sources used by CMake, and the license report from the compiled HUD. When upgrading libdatachannel or libjuice, update the corresponding source links in `THIRD_PARTY_NOTICES.txt`.

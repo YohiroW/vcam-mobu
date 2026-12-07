@@ -1,0 +1,10 @@
+File|Source
+CEF-LICENSE.txt|@CEF_ROOT@/LICENSE.txt
+Chromium-CREDITS.html|@CEF_ROOT@/CREDITS.html
+libdatachannel-LICENSE.txt|@libdatachannel_SOURCE_DIR@/LICENSE
+libjuice-LICENSE.txt|@libdatachannel_SOURCE_DIR@/deps/libjuice/LICENSE
+libsrtp-LICENSE.txt|@libdatachannel_SOURCE_DIR@/deps/libsrtp/LICENSE
+plog-LICENSE.txt|@libdatachannel_SOURCE_DIR@/deps/plog/LICENSE
+usrsctp-LICENSE.txt|@libdatachannel_SOURCE_DIR@/deps/usrsctp/LICENSE.md
+mbedtls-LICENSE.txt|@mbedtls_SOURCE_DIR@/LICENSE
+nlohmann-json-LICENSE.txt|@nlohmann_json_SOURCE_DIR@/LICENSE.MIT
