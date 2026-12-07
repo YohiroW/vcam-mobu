@@ -3,7 +3,7 @@ import type { HudState, Vec3 } from '../bridge/protocol'
 import { cutoffHzToStabilizationPercent, stabilizationPercentToCutoffHz } from '../bridge/stabilization'
 import { Icon, Panel, RailButton, Select, Slider, Toggle, type EarTab } from './Controls'
 import type { Binding } from './dialTargets'
-import { formatNumber, L } from './labels'
+import { formatNumber, useLabels } from './labels'
 
 export function RightEar({
   c,
@@ -20,6 +20,7 @@ export function RightEar({
   binding: Binding
   bind: (b: Binding) => void
 }) {
+  const L = useLabels()
   const { modifiers: m, joysticks: j, transport: t, bookmarks, takes, activeBookmarkId } = c.state
   const scale = (axisScale: Vec3) => c.send({ type: 'setModifiers', axisScale })
   const joy = (patch: Partial<HudState['joysticks']>) => c.local({ joysticks: patch })
@@ -52,7 +53,7 @@ export function RightEar({
         </button>
       </nav>
       {tab === 'scale' && (
-        <Panel side="right" title={L.scale} close={close}>
+        <Panel side="right" tab="scale" title={L.scale} close={close}>
           <Slider
             label={L.uniform}
             min={0.1}
@@ -101,7 +102,7 @@ export function RightEar({
         </Panel>
       )}
       {tab === 'joysticks' && (
-        <Panel side="right" title={L.joysticks} close={close}>
+        <Panel side="right" tab="joysticks" title={L.joysticks} close={close}>
           <Toggle label={L.dual} checked={j.visible} onChange={() => joy({ visible: !j.visible })} />
           <Select
             label={L.flight}
@@ -131,7 +132,7 @@ export function RightEar({
         </Panel>
       )}
       {tab === 'bookmarks' && (
-        <Panel side="right" title={L.bookmarks} close={close}>
+        <Panel side="right" tab="bookmarks" title={L.bookmarks} close={close}>
           <button
             class="primary"
             onClick={() =>
@@ -175,7 +176,7 @@ export function RightEar({
         </Panel>
       )}
       {tab === 'takes' && (
-        <Panel side="right" title={L.takes} close={close}>
+        <Panel side="right" tab="takes" title={L.takes} close={close}>
           <button
             class="primary"
             onClick={() =>

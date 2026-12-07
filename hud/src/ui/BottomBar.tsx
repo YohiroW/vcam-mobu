@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { HudController } from '../bridge/controller'
 import { Icon } from './Controls'
-import { frameText, L } from './labels'
+import { frameText, useLabels } from './labels'
 export function BottomBar({
   c,
   timeline,
@@ -11,6 +11,7 @@ export function BottomBar({
   timeline: boolean
   toggle: () => void
 }) {
+  const L = useLabels()
   const { pose, modifiers: m, transport: t } = c.state
   const gesture = useRef<{ time: number; locked: boolean; id: number | string } | null>(null)
   const [flash, setFlash] = useState(false)
@@ -79,6 +80,7 @@ export function BottomBar({
       <div class="actions glass">
         <button
           class={'hold ' + (m.hold ? 'clutched' : '')}
+          data-action="hold"
           aria-pressed={m.hold}
           onPointerDown={(e) => {
             if (e.button === 0) {
@@ -114,6 +116,7 @@ export function BottomBar({
         </button>
         <button
           class={flash ? 'zero-flash' : ''}
+          data-action="zero"
           onClick={() => {
             c.send({ type: 'setModifiers', zeroOut: true })
             setFlash(true)
@@ -126,6 +129,7 @@ export function BottomBar({
         </button>
         <button
           class={m.killRoll ? 'clutched' : ''}
+          data-action="kill-roll"
           aria-pressed={m.killRoll}
           onClick={() => c.send({ type: 'setModifiers', killRoll: !m.killRoll })}
         >
@@ -134,6 +138,7 @@ export function BottomBar({
         </button>
         <button
           class="sticks-toggle"
+          data-action="sticks"
           aria-pressed={c.state.joysticks.visible}
           onClick={() => c.local({ joysticks: { visible: !c.state.joysticks.visible } })}
         >

@@ -25,6 +25,7 @@ struct LauncherConfig {
   bool minimizeToTray{true};
   std::string mobuVersion{"2026"};
   std::string mobuInstallMode{"UserEnv"};
+  std::string language{"auto"};
   bool operator==(const LauncherConfig&) const = default;
 };
 
@@ -33,6 +34,9 @@ std::filesystem::path defaultLauncherConfigPath();
 LauncherConfig loadLauncherConfig(const std::filesystem::path& path);
 bool saveLauncherConfig(const std::filesystem::path& path, const LauncherConfig& cfg);
 bool validFriendlyName(std::string_view name);
+bool validLanguagePreference(std::string_view lang);
+std::string detectSystemLanguage();
+std::string resolveLanguage(std::string_view pref);
 std::wstring wideFromUtf8(std::string_view text);
 std::wstring quoteWindowsArgument(std::wstring_view value);
 std::wstring buildGatewayCommandLine(const std::filesystem::path& gatewayExe, const LauncherConfig& cfg,

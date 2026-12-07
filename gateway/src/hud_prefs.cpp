@@ -18,6 +18,26 @@ double clampHudUiScale(double scale) {
   return std::round(std::clamp(scale, 0.75, 1.50) * 100) / 100;
 }
 
+bool isValidHudLanguage(std::string_view language) {
+  return language == "auto" || language == "en" || language == "zh-CN";
+}
+
+std::string normalizeHudLanguage(std::string_view language) {
+  return isValidHudLanguage(language) ? std::string(language) : "auto";
+}
+
+std::string detectSystemLanguage() {
+  const LANGID langId = GetUserDefaultUILanguage();
+  return PRIMARYLANGID(langId) == LANG_CHINESE ? "zh-CN" : "en";
+}
+
+std::string resolveHudLanguage(std::string_view language) {
+  if (language == "en" || language == "zh-CN") {
+    return std::string(language);
+  }
+  return detectSystemLanguage();
+}
+
 fs::path defaultHudPrefsPath() {
   wchar_t* value = nullptr;
   _wdupenv_s(&value, nullptr, L"LOCALAPPDATA");
@@ -45,7 +65,11 @@ HudPrefs loadHudPrefs(const fs::path& path) {
   if (!std::isfinite(scale) || scale < 0.75 || scale > 1.50) {
     return {};
   }
-  return {clampHudUiScale(scale)};
+  HudPrefs prefs{clampHudUiScale(scale), "auto"};
+  if (const auto it = json.find("language"); it != json.end() && it->is_string()) {
+    prefs.language = normalizeHudLanguage(it->get_ref<const std::string&>());
+  }
+  return prefs;
 }
 
 bool saveHudPrefs(const fs::path& path, const HudPrefs& prefs) {
@@ -65,7 +89,11 @@ bool saveHudPrefs(const fs::path& path, const HudPrefs& prefs) {
   if (!file) {
     return false;
   }
-  file << nlohmann::json{{"version", 1}, {"uiScale", clampHudUiScale(prefs.uiScale)}}.dump() << '\n';
+  file << nlohmann::json{{"version", 1},
+                         {"uiScale", clampHudUiScale(prefs.uiScale)},
+                         {"language", normalizeHudLanguage(prefs.language)}}
+              .dump()
+       << '\n';
   file.close();
   if (file && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     return true;

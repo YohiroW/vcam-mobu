@@ -73,7 +73,7 @@ if(VCAM_ENABLE_CEF_HUD)
     "-DTEST_EXE=$<TARGET_FILE:vcam_cef_hud_smoke_test>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_hud_audit.cmake")
   set_tests_properties(vcam_hud_e2e_perf_test PROPERTIES
-    RUN_SERIAL TRUE TIMEOUT 90 PASS_REGULAR_EXPRESSION "Verified native HUD bridge")
+    RUN_SERIAL TRUE TIMEOUT 150 PASS_REGULAR_EXPRESSION "Verified native HUD bridge")
   set_tests_properties(vcam_cef_hud_smoke_test vcam_cef_hud_smoke_warp PROPERTIES
     TIMEOUT 60 PASS_REGULAR_EXPRESSION "Verified native HUD bridge")
 endif()

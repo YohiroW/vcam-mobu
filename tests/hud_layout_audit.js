@@ -64,6 +64,9 @@ function inspect(width, height, scale) {
       }
       box.top = Math.max(box.top, clip.top)
       box.bottom = Math.min(box.bottom, clip.bottom)
+      if (box.bottom - box.top < 2 || box.right - box.left < 2) {
+        continue
+      }
     }
     if (box.bottom <= box.top || box.right <= box.left) {
       continue
@@ -71,7 +74,8 @@ function inspect(width, height, scale) {
     check(box.left >= 0 && box.right <= width + 0.02 && box.top >= 0 && box.bottom <= height + 0.02,
       'Target outside viewport: ' + box.label)
     const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
-    check(element.contains(hit), 'Target obscured: ' + box.label)
+    check(element.contains(hit),
+      `Target obscured: ${box.label} box=[${box.left.toFixed(2)},${box.top.toFixed(2)},${box.right.toFixed(2)},${box.bottom.toFixed(2)}] hit=${hit?.tagName}.${hit?.className}`)
     if (element.matches('.dial svg')) {
       check(hit.closest('.dial-inner'), 'Dial center misses painted fine wheel: ' + box.label)
     }
@@ -113,8 +117,9 @@ async function auditReadouts(width, height) {
   const strip = one('.readouts.expanded')
   check(strip, 'Camera parameters did not expand')
   const buttons = [...strip.querySelectorAll('button')]
-  const labels = buttons.map((button) => button.querySelector('small')?.textContent || name(button))
-  check(labels.join('|') === 'FOCAL|FILMBACK|FOCUS|IRIS|Collapse camera parameters', 'Missing camera parameters')
+  const keys = [...strip.querySelectorAll('[data-readout-key]')].map((button) => button.dataset.readoutKey)
+  check(keys.join('|') === 'focal|filmback|focus|iris' && !!strip.querySelector('[data-readout-toggle="true"]'),
+    'Missing camera parameters')
   const box = bounds(strip)
   check(Math.abs(box.top - summary.top) < 1 && Math.abs(box.height - summary.height) < 1, 'Expanded strip height')
   check(box.left >= 0 && box.right <= rect('.safe').right - 48, 'Expanded strip exceeds safe width')
@@ -168,7 +173,7 @@ async function audit({ width, height, scale }) {
     inspect(width, height, scale)
     for (const menu of menus) {
       await click(menu)
-      check(one('.panel')?.getAttribute('aria-label') === menu.textContent.trim(), 'Wrong panel')
+      check(one('.panel')?.getAttribute('data-panel-tab') === menu.getAttribute('data-tab'), 'Wrong panel')
       try {
         const scroll = one('.panel-scroll')
         const page = Math.max(1, Math.floor(scroll.clientHeight / 2))
@@ -194,7 +199,7 @@ async function audit({ width, height, scale }) {
     ...baseline, minPanelClear, reveal, dialWidth,
     topHeight: rect('.topbar').height, railWidth: rect('.rail.left').width,
     move: center(one('.stick-left .stick-pad')), look: center(one('.stick-right .stick-pad')),
-    kill: center(all('.actions button').find((b) => b.textContent.trim() === 'KILL ROLL')),
+    kill: center(one('.actions [data-action="kill-roll"]')),
     toggle: center(one('.sticks-toggle')),
   }
 }
@@ -213,12 +218,12 @@ async function assertSticks(visible) {
 
 // Walk the actual stepper to catch collisions on either side of the compact-bar and stick breakpoints.
 async function auditScaleSteps({ width, height }) {
-  const menu = () => all('.rail.left .rail-key').find((button) => button.textContent === 'VIEWFINDER')
+  const menu = () => one('.rail.left .rail-key[data-tab="viewfinder"]')
   await click(menu())
   for (let percent = 150; percent >= 75; percent -= 5) {
     const scale = percent / 100
     if (percent < 150) {
-      await click(one('[aria-label="Decrease UI scale"]'))
+      await click(one('[data-action="scale-down"]'))
     }
     try {
       check(Number(one('.safe').style.getPropertyValue('--ui-scale')) === scale, 'Stepper scale mismatch')
@@ -235,7 +240,7 @@ async function auditScaleSteps({ width, height }) {
       throw new Error('Stepper at ' + scale + 'x: ' + error.message)
     }
   }
-  check(one('[aria-label="Decrease UI scale"]').disabled, 'Lower scale bound')
+  check(one('[data-action="scale-down"]').disabled, 'Lower scale bound')
   await click(menu())
 }
 

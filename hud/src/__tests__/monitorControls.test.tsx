@@ -253,3 +253,51 @@ it('previews all device presets with a ghost gear and no synthetic safe insets',
     expect(root.querySelector('.mock-gear')?.getAttribute('aria-hidden')).toBe('true')
   }
 })
+
+it('switches between English and semi-Chinese labels while preserving filmback mapping and on-set shorthands', () => {
+  mountHud()
+  const viewfinder = root.querySelector<HTMLButtonElement>('.rail-key[data-tab="viewfinder"]')!
+  act(() => viewfinder.click())
+  const langSelect = root.querySelector<HTMLSelectElement>('[data-control="hud-language"]')!
+  act(() => {
+    langSelect.value = 'zh-CN'
+    langSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(window.__VCAM_NATIVE__!.postMessage).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: 'setLanguage', language: 'zh-CN' }),
+  )
+  expect(document.documentElement.lang).toBe('zh-CN')
+  expect(root.querySelector('.panel.left[data-panel-tab="viewfinder"] h2')?.textContent).toBe('取景器')
+  expect(root.querySelector('.actions [data-action="kill-roll"]')?.textContent).toContain('消滚转')
+  expect(root.querySelector('.record span')?.textContent).toBe('REC')
+  expect(root.querySelector('.rail-key[data-tab="takes"] span')?.textContent).toBe('Take')
+
+  act(() => controller.local({ camera: { filmbackName: 'Full Frame', filmWidthMm: 36, filmHeightMm: 24 } }))
+  act(() => root.querySelector<HTMLButtonElement>('[data-readout-toggle="true"]')!.click())
+  const filmbackReadout = root.querySelector('[data-readout-key="filmback"] strong')
+  expect(filmbackReadout?.textContent).toBe('全画幅')
+
+  const focusStopTexts = [...root.querySelectorAll('.dial-right .dial-stop text')].map((el) => el.textContent)
+  expect(focusStopTexts).toEqual(['0.5', '1', '2.5', '5', '10', '50'])
+
+  act(() => {
+    langSelect.value = 'en'
+    langSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(document.documentElement.lang).toBe('en')
+  expect(root.querySelector('[data-readout-key="filmback"] strong')?.textContent).toBe('Full Frame')
+})
+
+it('switches language inside MockBar and restores on reset', () => {
+  mountHud(true)
+  act(() => root.querySelector<HTMLButtonElement>('.mock-trigger')!.click())
+  const mockLang = root.querySelector<HTMLSelectElement>('[data-control="mock-language"]')!
+  act(() => {
+    mockLang.value = 'zh-CN'
+    mockLang.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const viewportSelect = root.querySelector<HTMLSelectElement>('.mock-sheet select')!
+  expect(viewportSelect.options[1].textContent).toBe('平板 4:3 · 1024 × 768')
+  act(() => controller.mock!.reset())
+  expect(controller.state.viewfinder.language).toBe('auto')
+})

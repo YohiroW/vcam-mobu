@@ -1,20 +1,15 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { HudController } from '../bridge/controller'
 import { Icon, Select, Toggle, UiScaleControl } from '../ui/Controls'
-import { L } from '../ui/labels'
+import { useLabels } from '../ui/labels'
 import type { Backdrop } from './StudioViewport'
 export const devicePresets = {
-  tablet43: { label: L.tablet43, width: 1024, height: 768 },
-  tabletWide: { label: L.tabletWide, width: 1194, height: 834 },
-  desktop: { label: L.desktop, width: 1280, height: 720 },
-  phone: { label: L.phone, width: 869, height: 425 },
+  tablet43: { labelKey: 'tablet43', width: 1024, height: 768 },
+  tabletWide: { labelKey: 'tabletWide', width: 1194, height: 834 },
+  desktop: { labelKey: 'desktop', width: 1280, height: 720 },
+  phone: { labelKey: 'phone', width: 869, height: 425 },
 } as const
 export type Device = 'full' | keyof typeof devicePresets
-const viewportOptions: [Device, string][] = [['full', L.full]]
-for (const device of Object.keys(devicePresets) as (keyof typeof devicePresets)[]) {
-  const { label, width, height } = devicePresets[device]
-  viewportOptions.push([device, `${label} · ${width} × ${height}`])
-}
 export function MockBar({
   c,
   device,
@@ -30,6 +25,12 @@ export function MockBar({
   setBackdrop: (b: Backdrop) => void
   onOpen: () => void
 }) {
+  const L = useLabels()
+  const viewportOptions: [Device, string][] = [['full', L.full]]
+  for (const preset of Object.keys(devicePresets) as (keyof typeof devicePresets)[]) {
+    const { labelKey, width, height } = devicePresets[preset]
+    viewportOptions.push([preset, `${L[labelKey]} · ${width} × ${height}`])
+  }
   const [open, setOpen] = useState(false),
     [inspector, inspect] = useState(false)
   const mock = c.mock!
@@ -72,6 +73,17 @@ export function MockBar({
             onChange={setDevice}
           />
           <UiScaleControl value={c.state.viewfinder.uiScale} onChange={c.setUiScale} />
+          <Select
+            label={L.language}
+            dataControl="mock-language"
+            value={c.state.viewfinder.language ?? 'auto'}
+            options={[
+              ['auto', L.langAuto],
+              ['zh-CN', L.langZh],
+              ['en', L.langEn],
+            ]}
+            onChange={c.setLanguage}
+          />
           <Select
             label={L.backdrop}
             value={backdrop}

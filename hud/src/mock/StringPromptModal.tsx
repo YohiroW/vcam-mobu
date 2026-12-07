@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { Prompt } from './MockHost'
-import { L } from '../ui/labels'
+import { useLabels } from '../ui/labels'
 
 export function StringPromptModal({
   prompt,
@@ -9,6 +9,7 @@ export function StringPromptModal({
   prompt: Prompt
   finish: (cancelled: boolean, text: string) => void
 }) {
+  const L = useLabels()
   const [value, setValue] = useState(prompt.defaultValue)
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {

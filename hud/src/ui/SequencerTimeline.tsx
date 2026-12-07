@@ -1,7 +1,8 @@
 import type { HudController } from '../bridge/controller'
 import { Icon, type IconName } from './Controls'
-import { frameText, L } from './labels'
+import { frameText, useLabels } from './labels'
 export function SequencerTimeline({ c }: { c: HudController }) {
+  const L = useLabels()
   const t = c.state.transport
   const buttons = [
     ['goto_start', 'start', L.start],

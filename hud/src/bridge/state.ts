@@ -1,5 +1,5 @@
 import type { HudState } from './protocol'
-import { L } from '../ui/labels'
+import { detectBrowserLanguage, enLabels } from '../ui/labels'
 
 export function clampHudUiScale(scale: number) {
   if (!Number.isFinite(scale)) {
@@ -20,7 +20,7 @@ export function initialState(): HudState {
       controlPolicy: 'queue',
       streamFps: 0,
       poseHz: 0,
-      cameraName: L.empty,
+      cameraName: enLabels.empty,
       captureTransport: '',
       captureWidth: 0,
       captureHeight: 0,
@@ -29,7 +29,7 @@ export function initialState(): HudState {
       focalLengthMm: 35,
       filmWidthMm: 24,
       filmHeightMm: 13.5,
-      filmbackName: L.digital,
+      filmbackName: '16:9 Digital',
       fovDeg: (2 * Math.atan(12 / 35) * 180) / Math.PI,
       focusDistanceCm: 250,
       aperture: 2.8,
@@ -60,13 +60,15 @@ export function initialState(): HudState {
       stopFrame: 300,
       fps: 24,
       timecode: '00:00:00:00',
-      takeName: L.empty,
+      takeName: enLabels.empty,
     },
     takes: [],
     bookmarks: [],
     activeBookmarkId: null,
     viewfinder: {
       uiScale: 1,
+      language: 'auto',
+      resolvedLanguage: detectBrowserLanguage(),
       matteAspect: 'off',
       matteOpacity: 0.75,
       guide: 'off',

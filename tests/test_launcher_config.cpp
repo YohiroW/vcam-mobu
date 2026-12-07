@@ -24,18 +24,20 @@ void checkConfig(const fs::path& path) {
           defaults.source == "auto" && defaults.fps == 60 && defaults.bitrateMbps == 10 && defaults.enableHud &&
           defaults.hudScale == 1.0 && defaults.controlPolicy == "queue" && defaults.qualityPolicy == "operator" &&
           defaults.maxClients == 8 && defaults.autoRestartOnCrash && defaults.minimizeToTray &&
-          defaults.mobuVersion == "2026" && defaults.mobuInstallMode == "UserEnv", "launcher defaults");
+          defaults.mobuVersion == "2026" && defaults.mobuInstallMode == "UserEnv" &&
+          defaults.language == "auto", "launcher defaults");
   require(loadLauncherConfig(path) == defaults, "missing file");
   LauncherConfig custom{0, "Stage A", "nvenc", "mobu", 48, 42, false, 1.13, "lock", "first", 0,
-                        false, false, "All", "System"};
+                        false, false, "All", "System", "zh-CN"};
   require(saveLauncherConfig(path, defaults) && saveLauncherConfig(path, custom), "atomic create and replace");
   require(loadLauncherConfig(path) == custom, "all fields round trip");
   std::ofstream(path) << R"({"wsPort":99999,"fps":-2,"bitrateMbps":103,"maxClients":18446744073709551615,
-                            "hudScale":1.126,"source":3,"encoder":"other","enableHud":"yes","friendlyName":"🦊"})";
+                            "hudScale":1.126,"source":3,"encoder":"other","enableHud":"yes","friendlyName":"🦊","language":"fr"})";
   auto clamped = loadLauncherConfig(path);
   require(clamped.wsPort == 65535 && clamped.fps == 1 && clamped.bitrateMbps == 100 && clamped.maxClients == 64 &&
           clamped.hudScale == 1.13 && clamped.source == "auto" && clamped.encoder == "auto" &&
-          clamped.enableHud && clamped.friendlyName == "MobuVCam", "field validation and rounding");
+          clamped.enableHud && clamped.friendlyName == "MobuVCam" && clamped.language == "auto",
+          "field validation and rounding");
   std::ofstream(path) << R"({"hudScale":4,"fps":999,"bitrateMbps":-1,"maxClients":-1})";
   clamped = loadLauncherConfig(path);
   require(clamped.hudScale == 1.5 && clamped.fps == 240 && clamped.bitrateMbps == 1 && clamped.maxClients == 0,
@@ -58,17 +60,23 @@ std::vector<std::wstring> arguments(const std::wstring& command) {
 void checkCommand() {
   const fs::path exe = LR"(D:\Motion Tools\网关\vcam_gateway.exe)";
   LauncherConfig cfg{8100, "Camera \"A\"\\", "sw", "pattern", 30, 72, true, 0.85, "first-only",
-                     "first", 4, true, false, "2024", "System"};
+                     "first", 4, true, false, "2024", "System", "zh-CN"};
   const auto cmd = buildGatewayCommandLine(exe, cfg, R"(Local\shutdown A)");
   const std::vector<std::wstring> expected{exe.native(), L"--port", L"8100", L"--name", L"Camera \"A\"\\",
       L"--streamer", L"Camera \"A\"\\", L"--encoder", L"sw", L"--source", L"pattern", L"--fps", L"30",
-      L"--bitrate", L"72000000", L"--hud-scale", L"0.85", L"--control-policy", L"first-only", L"--quality-policy",
+      L"--bitrate", L"72000000", L"--hud-scale", L"0.85", L"--hud-lang", L"zh-CN",
+      L"--control-policy", L"first-only", L"--quality-policy",
       L"first", L"--max-clients", L"4", L"--stop-event", LR"(Local\shutdown A)"};
   require(arguments(cmd) == expected, "Windows argv including quotes and trailing backslashes");
   cfg.enableHud = false;
   auto flags = arguments(buildGatewayCommandLine(exe, cfg));
   require(std::ranges::count(flags, L"--no-hud") == 1 && std::ranges::count(flags, L"--hud-scale") == 0 &&
-          std::ranges::count(flags, L"--stop-event") == 0, "optional flags");
+          std::ranges::count(flags, L"--hud-lang") == 0 && std::ranges::count(flags, L"--stop-event") == 0,
+          "optional flags");
+  require(validLanguagePreference("auto") && validLanguagePreference("en") && validLanguagePreference("zh-CN") &&
+          !validLanguagePreference("fr"), "language preference validator");
+  require(resolveLanguage("en") == "en" && resolveLanguage("zh-CN") == "zh-CN" &&
+          resolveLanguage("auto") == detectSystemLanguage(), "language resolution");
 }
 
 void checkTelemetry() {

@@ -23,7 +23,8 @@ Json configJson(const LauncherConfig& c) {
           {"source", c.source}, {"fps", c.fps}, {"bitrateMbps", c.bitrateMbps}, {"enableHud", c.enableHud},
           {"hudScale", c.hudScale}, {"controlPolicy", c.controlPolicy}, {"qualityPolicy", c.qualityPolicy},
           {"maxClients", c.maxClients}, {"autoRestartOnCrash", c.autoRestartOnCrash},
-          {"minimizeToTray", c.minimizeToTray}, {"mobuVersion", c.mobuVersion}, {"mobuInstallMode", c.mobuInstallMode}};
+          {"minimizeToTray", c.minimizeToTray}, {"mobuVersion", c.mobuVersion},
+          {"mobuInstallMode", c.mobuInstallMode}, {"language", c.language}};
 }
 
 LauncherConfig readConfig(const Json& json) {
@@ -71,6 +72,7 @@ LauncherConfig readConfig(const Json& json) {
   choice("qualityPolicy", cfg.qualityPolicy, {"operator", "first"});
   choice("mobuVersion", cfg.mobuVersion, {"2024", "2026", "All"});
   choice("mobuInstallMode", cfg.mobuInstallMode, {"UserEnv", "System"});
+  choice("language", cfg.language, {"auto", "en", "zh-CN"});
   flag("enableHud", cfg.enableHud);
   flag("autoRestartOnCrash", cfg.autoRestartOnCrash);
   flag("minimizeToTray", cfg.minimizeToTray);
@@ -121,6 +123,22 @@ void parsePlayerEvent(std::string_view line, GatewayLiveStatus& status) {
 
 bool validFriendlyName(std::string_view name) {
   return !name.empty() && std::ranges::all_of(name, [](unsigned char c) { return c >= 32 && c < 127; });
+}
+
+bool validLanguagePreference(std::string_view lang) {
+  return lang == "auto" || lang == "en" || lang == "zh-CN";
+}
+
+std::string detectSystemLanguage() {
+  const LANGID langId = GetUserDefaultUILanguage();
+  return PRIMARYLANGID(langId) == LANG_CHINESE ? "zh-CN" : "en";
+}
+
+std::string resolveLanguage(std::string_view pref) {
+  if (pref == "en" || pref == "zh-CN") {
+    return std::string(pref);
+  }
+  return detectSystemLanguage();
 }
 
 fs::path launcherDirectory() {
@@ -206,7 +224,9 @@ std::wstring buildGatewayCommandLine(const fs::path& gatewayExe, const LauncherC
   const auto name = argument(cfg.friendlyName);
   cmd += std::format(L" --port {} --name {} --streamer {} --encoder {} --source {} --fps {} --bitrate {}",
                      cfg.wsPort, name, name, argument(cfg.encoder), argument(cfg.source), cfg.fps, cfg.bitrateMbps * 1000000u);
-  cmd += cfg.enableHud ? std::format(L" --hud-scale {:.2f}", cfg.hudScale) : L" --no-hud";
+  cmd += cfg.enableHud
+             ? std::format(L" --hud-scale {:.2f} --hud-lang {}", cfg.hudScale, argument(cfg.language))
+             : L" --no-hud";
   cmd += std::format(L" --control-policy {} --quality-policy {} --max-clients {}",
                      argument(cfg.controlPolicy), argument(cfg.qualityPolicy), cfg.maxClients);
   if (!stopEventName.empty()) {

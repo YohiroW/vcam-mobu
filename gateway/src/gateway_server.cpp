@@ -212,7 +212,9 @@ void GatewayServer::startHud() {
   hudPrefsPath_ = config_.hudPrefsPath.empty()
       ? defaultHudPrefsPath()
       : fs::path(std::u8string(config_.hudPrefsPath.begin(), config_.hudPrefsPath.end()));
-  hudBridge_.setUiScale(config_.hudScaleOverride ? *config_.hudScaleOverride : loadHudPrefs(hudPrefsPath_).uiScale);
+  const auto prefs = loadHudPrefs(hudPrefsPath_);
+  hudBridge_.setUiScale(config_.hudScaleOverride ? *config_.hudScaleOverride : prefs.uiScale);
+  hudBridge_.setLanguage(config_.hudLanguageOverride ? *config_.hudLanguageOverride : prefs.language);
   hudWidth_ = config_.width;
   hudHeight_ = config_.height;
   lastHudPose_ = {};
@@ -340,8 +342,9 @@ void GatewayServer::handleHudMessage(const std::string& raw) {
       hudBridge_.queueZeroPulse();
     }
   }
-  if (type == "setUiScale" && !saveHudPrefs(hudPrefsPath_, {hudBridge_.uiScale()})) {
-    logLine("[HUD] Warning: Could not save the UI scale preference.");
+  if ((type == "setUiScale" || type == "setLanguage") &&
+      !saveHudPrefs(hudPrefsPath_, {hudBridge_.uiScale(), hudBridge_.language()})) {
+    logLine("[HUD] Warning: Could not save the HUD preferences.");
   }
   if (wasFlying && !hudBridge_.hasActiveJoystick()) {
     sendJoystickPoseLocked();

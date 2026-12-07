@@ -43,6 +43,7 @@ struct GatewayConfig {
   bool enableHud{true};
   std::string hudDir, hudUrl;
   std::optional<double> hudScaleOverride;
+  std::optional<std::string> hudLanguageOverride;
   std::string hudPrefsPath;
   uint32_t iceDisconnectGraceMs{6000};
   uint32_t wsIdleTimeoutMs{30000};

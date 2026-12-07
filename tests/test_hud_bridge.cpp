@@ -47,6 +47,32 @@ void checkUiScale() {
   require(bridge.snapshot().at("state").at("viewfinder").at("uiScale") == 1.13, "DCC preserves HUD scale");
 }
 
+void checkLanguage() {
+  HudBridge bridge;
+  require(bridge.language() == "auto", "Default language preference");
+  require(bridge.resolvedLanguage() == vcam::detectSystemLanguage(), "Default resolved language follows OS");
+  for (const char* lang : {"auto", "en", "zh-CN"}) {
+    require(HudBridge::validCommand({{"type", "setLanguage"}, {"language", lang}}), "Valid language command");
+  }
+  for (const auto& bad : {Json{{"type", "setLanguage"}, {"language", "fr"}},
+                          Json{{"type", "setLanguage"}, {"language", 1}},
+                          Json{{"type", "setLanguage"}, {"language", "en"}, {"extra", true}},
+                          Json{{"type", "setLanguage"}}}) {
+    require(!HudBridge::validCommand(bad), "Reject invalid language command");
+  }
+  require(!bridge.applyCommand({{"type", "setLanguage"}, {"language", "en"}}), "Language stays in gateway");
+  bridge.takePatch();
+  require(!bridge.applyCommand({{"type", "setLanguage"}, {"language", "zh-CN"}}), "Language stays in gateway");
+  require(bridge.takePatch().at("patch") ==
+              Json{{"viewfinder", {{"language", "zh-CN"}, {"resolvedLanguage", "zh-CN"}}}},
+          "Language patch");
+  bridge.receiveMobuState({});
+  require(bridge.language() == "zh-CN" && bridge.resolvedLanguage() == "zh-CN", "DCC preserves HUD language");
+  bridge.setLanguage("invalid");
+  require(bridge.language() == "auto" && bridge.resolvedLanguage() == vcam::detectSystemLanguage(),
+          "Invalid language normalizes to auto");
+}
+
 void checkHudPrefs() {
   namespace fs = std::filesystem;
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -59,6 +85,15 @@ void checkHudPrefs() {
   require(vcam::saveHudPrefs(path, {1.346}), "Replace preferences");
   require(vcam::loadHudPrefs(path).uiScale == 1.35, "Load replacement with two decimal precision");
   require(!vcam::saveHudPrefs(path / "unwritable", {1}), "Report save failure");
+  require(vcam::saveHudPrefs(path, {0.85, "zh-CN"}), "Save language preference");
+  const auto zhPrefs = vcam::loadHudPrefs(path);
+  require(zhPrefs.uiScale == 0.85 && zhPrefs.language == "zh-CN", "Load language preference");
+  std::ofstream(path) << R"({"version":1,"uiScale":1.2})";
+  const auto legacyPrefs = vcam::loadHudPrefs(path);
+  require(legacyPrefs.uiScale == 1.2 && legacyPrefs.language == "auto", "Legacy prefs default language to auto");
+  std::ofstream(path) << R"({"version":1,"uiScale":1.2,"language":"fr"})";
+  const auto invalidLangPrefs = vcam::loadHudPrefs(path);
+  require(invalidLangPrefs.uiScale == 1.2 && invalidLangPrefs.language == "auto", "Invalid language falls back to auto");
   for (const char* invalid : {"{", "null", "{}", R"({"version":2,"uiScale":1.35})",
                               R"({"version":1,"uiScale":"1.2"})", R"({"version":1,"uiScale":0.74})",
                               R"({"version":1,"uiScale":1.51})"}) {
@@ -118,6 +153,7 @@ int main() try {
   checkViewports();
   checkSessionSummary();
   checkUiScale();
+  checkLanguage();
   checkHudPrefs();
   for (
       const char* bad :

@@ -503,7 +503,7 @@ void shutdownHudRuntime() {
   if (!cachePath.empty()) {
     std::error_code ec;
     // Chromium utility processes may still be releasing profile files on Windows.
-    for (int attempt = 0; attempt < 40; ++attempt) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
       fs::remove_all(cachePath, ec);
       if (!ec) {
         cachePath.clear();

@@ -61,8 +61,9 @@ describe('v1 bridge', () => {
       expect(isHostMessage({ type: 'statePatch', version: 1, patch: { connection: fields } })).toBe(valid)
     }
   })
-  it('validates UI scale in commands, complete snapshots and sparse patches', () => {
+  it('validates UI scale and language in commands, complete snapshots and sparse patches', () => {
     expect(snapshot.state.viewfinder.uiScale).toBe(1)
+    expect(snapshot.state.viewfinder.language).toBe('auto')
     for (const [scale, valid] of [
       [0.75, true], [1.12, true], [1.5, true], [0.74, false], [1.51, false],
       [NaN, false], [Infinity, false], ['1', false],
@@ -72,10 +73,20 @@ describe('v1 bridge', () => {
       expect(isHostMessage({ ...snapshot, state: { ...snapshot.state, viewfinder } })).toBe(valid)
       expect(isHostMessage({ type: 'statePatch', version: 1, patch: { viewfinder: { uiScale: scale } } })).toBe(valid)
     }
+    for (const [language, valid] of [
+      ['auto', true], ['en', true], ['zh-CN', true], ['fr', false], ['', false], [1, false],
+    ] as const) {
+      expect(isHudMessage({ type: 'setLanguage', language })).toBe(valid)
+      expect(isHostMessage({ type: 'statePatch', version: 1, patch: { viewfinder: { language } } })).toBe(valid)
+    }
+    const { language: _l, resolvedLanguage: _r, ...legacyViewfinder } = snapshot.state.viewfinder
+    expect(isHostMessage({ ...snapshot, state: { ...snapshot.state, viewfinder: legacyViewfinder } })).toBe(true)
+    expect(isHudMessage({ type: 'setLanguage', language: 'en', extra: true })).toBe(false)
+    expect(isHudMessage({ type: 'setLanguage' })).toBe(false)
     expect(isHudMessage({ type: 'setUiScale', scale: 1, extra: true })).toBe(false)
     expect(isHudMessage({ type: 'setUiScale' })).toBe(false)
-    expect(mergePatch(snapshot.state, { viewfinder: { uiScale: 1.2 } }).viewfinder)
-      .toEqual({ ...snapshot.state.viewfinder, uiScale: 1.2 })
+    expect(mergePatch(snapshot.state, { viewfinder: { uiScale: 1.2, language: 'zh-CN', resolvedLanguage: 'zh-CN' } }).viewfinder)
+      .toEqual({ ...snapshot.state.viewfinder, uiScale: 1.2, language: 'zh-CN', resolvedLanguage: 'zh-CN' })
   })
   it.each([
     { ...snapshot, state: {} },
@@ -119,6 +130,7 @@ describe('v1 bridge', () => {
       { type: 'requestState' },
       { type: 'setHudVisibility', hidden: true },
       { type: 'setUiScale', scale: 0.85 },
+      { type: 'setLanguage', language: 'zh-CN' },
       { type: 'setCameraParams', aperture: 2, focusDistanceCm: 85 },
       { type: 'setModifiers', rotCutoff: 0.3, zeroOut: true },
       {

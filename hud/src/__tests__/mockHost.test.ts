@@ -33,6 +33,29 @@ describe('mock host', () => {
       localStorage.removeItem(key)
     }
   })
+  it('persists and resets HUD language preferences in mock storage', () => {
+    const key = 'vcam.hud.language'
+    const emit = vi.fn()
+    try {
+      localStorage.setItem(key, 'invalid')
+      expect(studio().state.viewfinder.language).toBe('auto')
+      const host = new MockHost(emit)
+      host.postMessage('{"type":"setLanguage","language":"zh-CN"}')
+      expect(emit).toHaveBeenLastCalledWith({
+        type: 'statePatch',
+        version: 1,
+        patch: { viewfinder: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } },
+      })
+      const next = studio()
+      expect(next.state.viewfinder.language).toBe('zh-CN')
+      expect(next.state.viewfinder.resolvedLanguage).toBe('zh-CN')
+      next.reset()
+      expect(next.state.viewfinder.language).toBe('auto')
+      expect(localStorage.getItem(key)).toBeNull()
+    } finally {
+      localStorage.removeItem(key)
+    }
+  })
   it('merges partial camera edits, matches filmback dimensions, and computes horizontal FOV', () => {
     const h = studio()
     h.postMessage('malformed')

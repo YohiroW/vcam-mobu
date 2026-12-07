@@ -59,7 +59,7 @@ pnpm --dir hud test
 
 The gateway and the CEF tests load `hud/dist/` directly. Rebuild the bundle after editing the HUD.
 
-Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. Tap **−** or **+** for 0.05× steps, or tap a preset. The initial scale is 1.00×. The gateway saves each adjustment to `%LOCALAPPDATA%\UnrealVCam\hud_prefs.json`. Browser previews also offer the control under **MOCK** and remember it in browser storage. **MOCK → Reset** restores 1.00×.
+Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. Tap **−** or **+** for 0.05× steps, or tap a preset. The initial scale is 1.00×. Both the Web HUD and the Win32 Launcher default to the Windows system language (`auto`, supporting English and Simplified Chinese) and can be switched manually under **VIEWFINDER → Language** or the Launcher's **Gateway Settings** tab. The gateway saves HUD adjustments to `%LOCALAPPDATA%\UnrealVCam\hud_prefs.json`. Browser previews also offer these controls under **MOCK** and remember them in browser storage. **MOCK → Reset** restores 1.00× and `auto`.
 
 ## Running the Gateway
 
@@ -78,6 +78,7 @@ Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. T
 | `--source <source>` | `auto` | `auto` switches between live frames and pattern, `mobu` waits for live frames, `pattern` always generates a pattern |
 | `--no-hud` | HUD enabled | Streams video without the overlay. |
 | `--hud-scale <scale>` | Saved preference or `1.00` | Sets the starting HUD scale for this run, from `0.75` to `1.50`. Subsequent adjustments in the HUD update the saved preference. |
+| `--hud-lang <lang>` | Saved preference or `auto` | Sets the HUD language: `auto` (follow Windows UI language), `en`, or `zh-CN`. |
 | `--hud-dir <path>` | Auto-detect | Directory containing the built HUD's `index.html` and assets. The gateway checks beside the executable and in the project layout. |
 | `--hud-url <url>` | `vcam://hud/index.html` | Overrides the CEF entry URL, for example with a local Vite dev server. |
 | `--control-policy <policy>` | `queue` | `queue` promotes waiting operators and permits forced takeover. `lock` queues requests until the operator leaves. `first-only` grants the first available claim and keeps no waitlist. |

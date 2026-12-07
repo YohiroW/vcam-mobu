@@ -1,5 +1,5 @@
 import { encodeHudMessage, installEndpoint, mergePatch } from './protocol'
-import type { HostToHudMessage, HudToHostMessage, HudStatePatch, ViewportMetrics } from './protocol'
+import type { HostToHudMessage, HudLanguage, HudToHostMessage, HudStatePatch, ViewportMetrics } from './protocol'
 import { clampHudUiScale, initialState } from './state'
 import { MockHost, type Prompt } from '../mock/MockHost'
 
@@ -75,6 +75,14 @@ export class HudController {
       this.local({ viewfinder: { uiScale } })
     }
     this.send({ type: 'setUiScale', scale: uiScale })
+  }
+  setLanguage = (language: HudLanguage) => {
+    if (!this.mock) {
+      this.local({
+        viewfinder: language === 'auto' ? { language } : { language, resolvedLanguage: language },
+      })
+    }
+    this.send({ type: 'setLanguage', language })
   }
 
   local(patch: HudStatePatch) {

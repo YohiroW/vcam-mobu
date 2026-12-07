@@ -1,7 +1,7 @@
-import { decodeJson, isHudMessage, isUiScale, mergePatch } from '../bridge/protocol'
+import { decodeJson, isHudLanguage, isHudMessage, isUiScale, mergePatch } from '../bridge/protocol'
 import type { HudState, HudStatePatch, HostToHudMessage, HudToHostMessage, Vec3 } from '../bridge/protocol'
 import { clampHudUiScale, initialState } from '../bridge/state'
-import { filmbacks, L } from '../ui/labels'
+import { enLabels, filmbacks, getLabels, resolveHudLanguage } from '../ui/labels'
 
 export type Prompt = Extract<HudToHostMessage, { type: 'requestStringPrompt' }>
 type StickInput = Extract<HudToHostMessage, { type: 'joystickInput' }>
@@ -9,6 +9,7 @@ type BookmarkPosition = Pick<HudState, 'camera' | 'pose'>
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
 const radians = Math.PI / 180
 const scaleStorageKey = 'vcam.hud.uiScale'
+const languageStorageKey = 'vcam.hud.language'
 
 function studioState(): HudState {
   const s = initialState()
@@ -18,12 +19,12 @@ function studioState(): HudState {
     hasControl: true,
     streamFps: 60,
     poseHz: 60,
-    cameraName: L.cameraA,
+    cameraName: enLabels.cameraA,
     captureTransport: 'mock',
     captureWidth: 1920,
     captureHeight: 1080,
   }
-  s.takes = [1, 2].map((i) => ({ name: L.take + ' 00' + i, startFrame: 0, stopFrame: 300 }))
+  s.takes = [1, 2].map((i) => ({ name: enLabels.take + ' 00' + i, startFrame: 0, stopFrame: 300 }))
   Object.assign(s.transport, { takeName: s.takes[0].name, currentFrame: 108, timecode: '01:00:04:12' })
   return s
 }
@@ -75,6 +76,14 @@ export class MockHost {
       if (isUiScale(scale)) {
         this.state.viewfinder.uiScale = clampHudUiScale(scale)
       }
+      const queryLang =
+        typeof globalThis.location?.search === 'string'
+          ? new URLSearchParams(globalThis.location.search).get('lang')
+          : null
+      const storedLang = globalThis.localStorage?.getItem(languageStorageKey)
+      const pref = isHudLanguage(queryLang) ? queryLang : isHudLanguage(storedLang) ? storedLang : 'auto'
+      this.state.viewfinder.language = pref
+      this.state.viewfinder.resolvedLanguage = resolveHudLanguage(pref)
     } catch {
       // Browser storage can be disabled in standalone preview.
     }
@@ -94,6 +103,7 @@ export class MockHost {
     this.state = studioState()
     try {
       globalThis.localStorage?.removeItem(scaleStorageKey)
+      globalThis.localStorage?.removeItem(languageStorageKey)
     } catch {
       // Reset still applies to this session.
     }
@@ -148,13 +158,27 @@ export class MockHost {
         this.patch({ viewfinder: { uiScale } })
         break
       }
+      case 'setLanguage': {
+        try {
+          globalThis.localStorage?.setItem(languageStorageKey, msg.language)
+        } catch {
+          // The live control also works when browser storage is unavailable.
+        }
+        this.patch({
+          viewfinder: {
+            language: msg.language,
+            resolvedLanguage: resolveHudLanguage(msg.language),
+          },
+        })
+        break
+      }
       case 'setCameraParams': {
         const { type, ...params } = msg
         const camera = { ...this.state.camera, ...params }
         const preset = filmbacks.find(
           (f) => f.width === camera.filmWidthMm && f.height === camera.filmHeightMm,
         )
-        camera.filmbackName = preset?.name ?? camera.filmWidthMm + ' × ' + camera.filmHeightMm
+        camera.filmbackName = preset?.id ?? camera.filmWidthMm + ' × ' + camera.filmHeightMm
         camera.fovDeg = (2 * Math.atan(camera.filmWidthMm / (2 * camera.focalLengthMm))) / radians
         this.patch({ camera })
         break
@@ -276,10 +300,13 @@ export class MockHost {
       const index = ++this.sequence
       const id = 'bm-' + index
       this.bookmarks.set(id, structuredClone({ camera, pose }))
+      const labels = getLabels(
+        resolveHudLanguage(this.state.viewfinder.language, this.state.viewfinder.resolvedLanguage),
+      )
       this.patch({
         bookmarks: [
           ...bookmarks,
-          { id, index, name: msg.name || L.bookmark + ' ' + index, focalLengthMm: camera.focalLengthMm },
+          { id, index, name: msg.name || labels.bookmark + ' ' + index, focalLengthMm: camera.focalLengthMm },
         ],
         activeBookmarkId: id,
       })

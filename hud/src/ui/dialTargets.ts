@@ -1,9 +1,8 @@
 import type { HudController } from '../bridge/controller'
-import { focusText, formatNumber, L } from './labels'
+import { enLabels, focusText, formatNumber, type Labels } from './labels'
 export type Binding = 'focal' | 'focus' | 'iris' | 'speed'
-const targets = {
+const targetSpecs = {
   focal: {
-    label: L.focal,
     min: 10,
     max: 300,
     step: 0.1,
@@ -12,7 +11,6 @@ const targets = {
     format: (n: number) => formatNumber(n) + ' mm',
   },
   focus: {
-    label: L.focus,
     min: 20,
     max: 5000,
     step: 1,
@@ -21,7 +19,6 @@ const targets = {
     format: focusText,
   },
   iris: {
-    label: L.iris,
     min: 1.4,
     max: 22,
     step: 0.1,
@@ -30,7 +27,6 @@ const targets = {
     format: (n: number) => 'f/' + formatNumber(n),
   },
   speed: {
-    label: L.speed,
     min: 0.1,
     max: 5,
     step: 0.1,
@@ -39,7 +35,7 @@ const targets = {
     format: (n: number) => formatNumber(n) + '×',
   },
 }
-export function dialTarget(c: HudController, binding: Binding) {
+export function dialTarget(c: HudController, binding: Binding, labels: Labels = enLabels) {
   const s = c.state
   const values = {
     focal: s.camera.focalLengthMm,
@@ -55,6 +51,14 @@ export function dialTarget(c: HudController, binding: Binding) {
     const key = { focal: 'focalLengthMm', focus: 'focusDistanceCm', iris: 'aperture' }[binding]
     c.send({ type: 'setCameraParams', [key]: n })
   }
-  return { ...targets[binding], value: values[binding], change }
+  const spec = targetSpecs[binding]
+  return {
+    binding,
+    ...spec,
+    label: labels[binding],
+    format: binding === 'focus' ? (n: number) => focusText(n, labels) : spec.format,
+    value: values[binding],
+    change,
+  }
 }
 export type DialTarget = ReturnType<typeof dialTarget>

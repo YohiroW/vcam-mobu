@@ -1,4 +1,5 @@
 #include "vcam/gateway_server.hpp"
+#include "vcam/hud_prefs.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -46,6 +47,7 @@ void printUsage() {
             << "  --hud-dir <path>      Directory containing the built HUD index.html\n"
             << "  --hud-url <url>       Override the offscreen HUD entry URL\n"
             << "  --hud-scale <scale>   Initial HUD UI scale, 0.75..1.50 (default: saved scale or 1.00)\n"
+            << "  --hud-lang <lang>     HUD language: auto | en | zh-CN (default: saved or auto)\n"
             << "  --control-policy <queue|lock|first-only>  Transform arbitration (default: queue)\n"
             << "  --quality-policy <operator|first>         Resize ownership (default: operator)\n"
             << "  --max-clients <n>     Maximum connected clients, 0 = unlimited (default: 8)\n"
@@ -139,6 +141,13 @@ int wmain(int argc, wchar_t** wideArgv) {
         return 2;
       }
       cfg.hudScaleOverride = scale;
+    } else if (arg == "--hud-lang") {
+      const std::string_view value = nextVal(arg);
+      if (!vcam::isValidHudLanguage(value)) {
+        std::cerr << "Invalid --hud-lang value. Use auto|en|zh-CN\n";
+        return 2;
+      }
+      cfg.hudLanguageOverride = std::string(value);
     } else if (arg == "--encoder") {
       const auto backend = vcam::parseEncoderBackend(nextVal(arg));
       if (!backend.has_value()) {

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { bindDrag, type Point, type Side } from '../input/touchTracker'
 import { fineValue, snapPreset } from '../input/dial'
 import type { DialTarget } from './dialTargets'
-import { L } from './labels'
+import { useLabels } from './labels'
 
 type Ring = 'inner' | 'outer'
 const width = 124
@@ -25,6 +25,7 @@ function arc(radius: number) {
 }
 
 export function CurvedDial({ side, target }: { side: Side; target: DialTarget }) {
+  const L = useLabels()
   const svg = useRef<SVGSVGElement>(null)
   const live = useRef(target)
   live.current = target
@@ -71,7 +72,7 @@ export function CurvedDial({ side, target }: { side: Side; target: DialTarget })
         setDrag(null)
       },
     })
-  }, [side, target.label])
+  }, [side, target.binding])
   const value = drag?.value ?? target.value
   const nearest = target.stops.reduce((best, n) => (Math.abs(n - value) < Math.abs(best - value) ? n : best))
   const mirrored = side === 'right'
@@ -139,7 +140,7 @@ export function CurvedDial({ side, target }: { side: Side; target: DialTarget })
                     text-anchor="middle"
                     dominant-baseline="central"
                   >
-                    {target.label === L.focus ? n / 100 : n}
+                    {target.binding === 'focus' ? n / 100 : n}
                   </text>
                   {n === nearest && <circle cx={pipX} cy={pipY} r="2" fill="currentColor" />}
                 </g>

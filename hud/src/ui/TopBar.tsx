@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { HudState } from '../bridge/protocol'
 import { Icon } from './Controls'
-import { filmbackText, focusText, formatNumber, L } from './labels'
+import { filmbackText, focusText, formatNumber, useLabels } from './labels'
 export type Readout = 'focal' | 'filmback' | 'focus' | 'iris'
 export function TopBar({
   s,
@@ -17,6 +17,7 @@ export function TopBar({
   hide: () => void
   children?: ComponentChildren
 }) {
+  const L = useLabels()
   const { connection: c, camera, transport: t } = s
   const [expanded, setExpanded] = useState(false)
   const readouts = useRef<HTMLDivElement>(null)
@@ -55,18 +56,19 @@ export function TopBar({
   } else if (c.controlPolicy === 'first-only') {
     peers = L.firstOnly
   }
-  let status: string = L.live
+  let statusKey: 'live' | 'noDcc' | 'hold' | 'idle' = 'live'
   if (!c.dccConnected) {
-    status = L.noDcc
+    statusKey = 'noDcc'
   } else if (s.modifiers.hold) {
-    status = L.hold
+    statusKey = 'hold'
   } else if (!c.trackingActive || !c.hasControl) {
-    status = L.idle
+    statusKey = 'idle'
   }
+  const status = L[statusKey]
   const readings = {
     focal: formatNumber(camera.focalLengthMm) + ' mm',
-    filmback: filmbackText(camera),
-    focus: focusText(camera.focusDistanceCm),
+    filmback: filmbackText(camera, L),
+    focus: focusText(camera.focusDistanceCm, L),
     iris: 'f/' + formatNumber(camera.aperture),
   }
   function openParameter(key: Readout) {
@@ -79,7 +81,7 @@ export function TopBar({
       <div class={'readouts-slot ' + readoutState}>
         <div class={'readouts glass ' + readoutState} ref={readouts}>
           {expanded && (Object.keys(readings) as Readout[]).map((k) => (
-            <button key={k} autoFocus={k === 'focal'} onClick={() => openParameter(k)}>
+            <button key={k} data-readout-key={k} autoFocus={k === 'focal'} onClick={() => openParameter(k)}>
               <small>{L[k]}</small>
               <strong>{readings[k]}</strong>
             </button>
@@ -87,6 +89,7 @@ export function TopBar({
           <button
             ref={toggle}
             class="readout-toggle"
+            data-readout-toggle="true"
             aria-label={expanded ? L.collapseReadouts : L.expandReadouts}
             aria-expanded={expanded}
             aria-describedby={expanded ? undefined : 'focal-summary'}
@@ -112,7 +115,7 @@ export function TopBar({
         </button>
         {t.isRecording && <b class="rec-tally">{L.rec}</b>}
         <div class="stream">
-          <b class={'signal ' + (status === L.live ? 'live' : status === L.hold ? 'clutch' : '')}>
+          <b class={'signal ' + (statusKey === 'live' ? 'live' : statusKey === 'hold' ? 'clutch' : '')}>
             <i />
             {status}
           </b>

@@ -2,7 +2,7 @@ import type { HudController } from '../bridge/controller'
 import type { HudState } from '../bridge/protocol'
 import { Panel, RailButton, Select, Slider, Toggle, UiScaleControl, type EarTab } from './Controls'
 import { dialTarget, type Binding } from './dialTargets'
-import { filmbacks, L } from './labels'
+import { filmbacks, useLabels } from './labels'
 
 export function LeftEar({
   c,
@@ -19,6 +19,7 @@ export function LeftEar({
   binding: Binding
   bind: (b: Binding) => void
 }) {
+  const L = useLabels()
   const { camera, viewfinder: v, connection } = c.state
   function vf(patch: Partial<HudState['viewfinder']>) {
     c.local({ viewfinder: patch })
@@ -31,9 +32,9 @@ export function LeftEar({
         ))}
       </nav>
       {tab === 'lens' && (
-        <Panel side="left" title={L.lens} close={close}>
+        <Panel side="left" tab="lens" title={L.lens} close={close}>
           {(['focal', 'focus', 'iris'] as const).map((key) => {
-            const t = dialTarget(c, key)
+            const t = dialTarget(c, key, L)
             return (
               <div class="control-group" key={key} data-readout={key}>
                 <Slider
@@ -74,7 +75,7 @@ export function LeftEar({
         </Panel>
       )}
       {tab === 'camera' && (
-        <Panel side="left" title={L.camera} close={close}>
+        <Panel side="left" tab="camera" title={L.camera} close={close}>
           <div class="data-line">
             {L.activeCamera}
             <b>{connection.cameraName}</b>
@@ -92,7 +93,7 @@ export function LeftEar({
           <div class="list-title">{L.filmback}</div>
           {filmbacks.map((f) => (
             <button
-              key={f.name}
+              key={f.id}
               class={
                 'list-item ' +
                 (f.width === camera.filmWidthMm && f.height === camera.filmHeightMm ? 'selected' : '')
@@ -101,7 +102,7 @@ export function LeftEar({
                 c.send({ type: 'setCameraParams', filmWidthMm: f.width, filmHeightMm: f.height })
               }
             >
-              {f.name === L.digital ? L.digitalFilm : f.name}
+              {'longLabelKey' in f ? L[f.longLabelKey] : L[f.labelKey]}
               <small>
                 {f.width} × {f.height} mm
               </small>
@@ -110,8 +111,19 @@ export function LeftEar({
         </Panel>
       )}
       {tab === 'viewfinder' && (
-        <Panel side="left" title={L.viewfinder} close={close}>
+        <Panel side="left" tab="viewfinder" title={L.viewfinder} close={close}>
           <UiScaleControl value={v.uiScale} onChange={c.setUiScale} />
+          <Select
+            label={L.language}
+            dataControl="hud-language"
+            value={v.language ?? 'auto'}
+            options={[
+              ['auto', L.langAuto],
+              ['zh-CN', L.langZh],
+              ['en', L.langEn],
+            ]}
+            onChange={c.setLanguage}
+          />
           <Select
             label={L.aspect}
             value={v.matteAspect}

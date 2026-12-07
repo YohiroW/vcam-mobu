@@ -50,6 +50,8 @@ void run(const char* hudDir, bool warp) {
   hud->postHostMessageJson(vcam::HudBridge::viewport(1280, 720).dump());
   auto snapshot = vcam::HudBridge{}.snapshot();
   snapshot["state"]["connection"]["cameraName"] = "Camera \"A\"\\take\n镜头";
+  snapshot["state"]["viewfinder"]["language"] = "en";
+  snapshot["state"]["viewfinder"]["resolvedLanguage"] = "en";
   snapshot["state"]["viewfinder"]["matteAspect"] = "4:3";
   snapshot["state"]["viewfinder"]["matteOpacity"] = 1;
   hud->postHostMessageJson(snapshot.dump());
@@ -91,6 +93,11 @@ void run(const char* hudDir, bool warp) {
   require(eventually([&] { return hidden.load(); }), "Touch did not activate the eye control");
   hud->postHostMessageJson(nlohmann::json{
       {"type", "stringPromptResult"}, {"requestId", 7}, {"cancelled", false}, {"text", "one\n\"two\"\\三"}}
+                               .dump());
+  hud->postHostMessageJson(nlohmann::json{
+      {"type", "statePatch"},
+      {"version", 1},
+      {"patch", {{"viewfinder", {{"language", "zh-CN"}, {"resolvedLanguage", "zh-CN"}}}}}}
                                .dump());
   hud->resize(844, 390);
   hud->postHostMessageJson(vcam::HudBridge::viewport(844, 390).dump());

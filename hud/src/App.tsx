@@ -14,7 +14,7 @@ import { BottomBar } from './ui/BottomBar'
 import { SequencerTimeline } from './ui/SequencerTimeline'
 import { ViewfinderOverlay } from './ui/ViewfinderOverlay'
 import { Icon, type EarTab } from './ui/Controls'
-import { L } from './ui/labels'
+import { getLabels, LocaleContext, resolveHudLanguage } from './ui/labels'
 
 function windowSize() {
   return { width: window.innerWidth, height: window.innerHeight }
@@ -107,6 +107,12 @@ export function App({ c }: { c: HudController }) {
   const scale = Math.min(size.width / width, size.height / height)
   const inset = metrics?.safeArea
   const s = c.state
+  const locale = resolveHudLanguage(s.viewfinder.language, s.viewfinder.resolvedLanguage)
+  const L = getLabels(locale)
+  useLayoutEffect(() => {
+    document.documentElement.lang = locale
+    document.title = locale === 'zh-CN' ? 'VCam · 相机监看' : 'VCam · Camera Monitor'
+  }, [locale])
   const uiScale = s.viewfinder.uiScale
   const toggle = (value: EarTab) => setTab((current) => (current === value ? null : value))
   const close = () => setTab(null)
@@ -114,67 +120,69 @@ export function App({ c }: { c: HudController }) {
     tab === null ? '' : (['lens', 'camera', 'viewfinder'] as EarTab[]).includes(tab) ? 'left' : 'right'
   const mockBar = c.mock && new URLSearchParams(location.search).get('mockBar') !== '0'
   return (
-    <main class={'surface ' + (c.mock ? 'mock-surface' : '')}>
-      <div
-        class="screen"
-        style={{
-          width,
-          height,
-          transform: 'translate(-50%, -50%) scale(' + scale + ')',
-          '--sl': (inset?.left ?? 0) + 'px',
-          '--sr': (inset?.right ?? 0) + 'px',
-          '--st': (inset?.top ?? 0) + 'px',
-          '--sb': (inset?.bottom ?? 0) + 'px',
-        }}
-      >
-        {c.mock && <StudioViewport s={s} backdrop={backdrop} />}
-        <ViewfinderOverlay
-          width={width}
-          height={height}
-          v={s.viewfinder}
-          recording={s.transport.isRecording}
-        />
+    <LocaleContext.Provider value={locale}>
+      <main class={'surface ' + (c.mock ? 'mock-surface' : '')}>
         <div
-          class={'safe ' + (timeline ? 'sequencing' : '')}
-          style={{ '--ui-scale': String(uiScale) }}
-          data-panel={panelSide}
-          data-sticks-beside={height / uiScale <= 680 ? 'true' : undefined}
-          data-bar-tight={width / uiScale < 1024 ? 'true' : undefined}
+          class="screen"
+          style={{
+            width,
+            height,
+            transform: 'translate(-50%, -50%) scale(' + scale + ')',
+            '--sl': (inset?.left ?? 0) + 'px',
+            '--sr': (inset?.right ?? 0) + 'px',
+            '--st': (inset?.top ?? 0) + 'px',
+            '--sb': (inset?.bottom ?? 0) + 'px',
+          }}
         >
-          {c.mock && <span class="mock-gear" aria-hidden="true"><Icon name="settings" /></span>}
-          {hidden ? (
-            <button class="reveal glass" aria-label={L.show} onClick={() => visibility(false)}>
-              <Icon name="eye" />
-            </button>
-          ) : (
-            <>
-              <TopBar s={s} open={openReadout} takes={() => setTab('takes')} hide={() => visibility(true)}>
-                {mockBar && (
-                  <div class="topbar-right">
-                    <MockBar c={c} {...{ device, setDevice, backdrop, setBackdrop }} onOpen={close} />
-                  </div>
-                )}
-              </TopBar>
-              <div class="field">
-                <CurvedDial side="left" target={dialTarget(c, left)} />
-                <CurvedDial side="right" target={dialTarget(c, right)} />
-                {s.joysticks.visible && <DualJoysticks c={c} covered={panelSide} />}
-                <LeftEar c={c} tab={tab} toggle={toggle} close={close} binding={left} bind={bindLeft} />
-                <RightEar c={c} tab={tab} toggle={toggle} close={close} binding={right} bind={bindRight} />
-              </div>
-              {timeline && <SequencerTimeline c={c} />}
-              <BottomBar c={c} timeline={timeline} toggle={() => setTimeline(!timeline)} />
-            </>
+          {c.mock && <StudioViewport s={s} backdrop={backdrop} />}
+          <ViewfinderOverlay
+            width={width}
+            height={height}
+            v={s.viewfinder}
+            recording={s.transport.isRecording}
+          />
+          <div
+            class={'safe ' + (timeline ? 'sequencing' : '')}
+            style={{ '--ui-scale': String(uiScale) }}
+            data-panel={panelSide}
+            data-sticks-beside={height / uiScale <= 680 ? 'true' : undefined}
+            data-bar-tight={width / uiScale < 1024 ? 'true' : undefined}
+          >
+            {c.mock && <span class="mock-gear" aria-hidden="true"><Icon name="settings" /></span>}
+            {hidden ? (
+              <button class="reveal glass" aria-label={L.show} onClick={() => visibility(false)}>
+                <Icon name="eye" />
+              </button>
+            ) : (
+              <>
+                <TopBar s={s} open={openReadout} takes={() => setTab('takes')} hide={() => visibility(true)}>
+                  {mockBar && (
+                    <div class="topbar-right">
+                      <MockBar c={c} {...{ device, setDevice, backdrop, setBackdrop }} onOpen={close} />
+                    </div>
+                  )}
+                </TopBar>
+                <div class="field">
+                  <CurvedDial side="left" target={dialTarget(c, left, L)} />
+                  <CurvedDial side="right" target={dialTarget(c, right, L)} />
+                  {s.joysticks.visible && <DualJoysticks c={c} covered={panelSide} />}
+                  <LeftEar c={c} tab={tab} toggle={toggle} close={close} binding={left} bind={bindLeft} />
+                  <RightEar c={c} tab={tab} toggle={toggle} close={close} binding={right} bind={bindRight} />
+                </div>
+                {timeline && <SequencerTimeline c={c} />}
+                <BottomBar c={c} timeline={timeline} toggle={() => setTimeline(!timeline)} />
+              </>
+            )}
+          </div>
+          {c.mock && c.prompt && (
+            <StringPromptModal
+              key={c.prompt.requestId}
+              prompt={c.prompt}
+              finish={(cancelled, text) => c.mock?.finishPrompt(cancelled, text)}
+            />
           )}
         </div>
-        {c.mock && c.prompt && (
-          <StringPromptModal
-            key={c.prompt.requestId}
-            prompt={c.prompt}
-            finish={(cancelled, text) => c.mock?.finishPrompt(cancelled, text)}
-          />
-        )}
-      </div>
-    </main>
+      </main>
+    </LocaleContext.Provider>
   )
 }

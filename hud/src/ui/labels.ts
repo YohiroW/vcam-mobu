@@ -1,6 +1,8 @@
-import type { HudState } from '../bridge/protocol'
+import { createContext } from 'preact'
+import { useContext } from 'preact/hooks'
+import type { HudLanguage, HudState, ResolvedLanguage } from '../bridge/protocol'
 
-export const L = {
+export const enLabels = {
   focal: 'FOCAL',
   expandReadouts: 'Expand camera parameters',
   collapseReadouts: 'Collapse camera parameters',
@@ -21,6 +23,10 @@ export const L = {
   uiScale: 'UI scale',
   decreaseScale: 'Decrease UI scale',
   increaseScale: 'Increase UI scale',
+  language: 'Language',
+  langAuto: 'Follow system',
+  langEn: 'English',
+  langZh: '简体中文',
   scale: 'SCALE',
   joysticks: 'JOYSTICKS',
   sticks: 'STICKS',
@@ -144,30 +150,226 @@ export const L = {
   right: 'Right',
   current: 'Current frame',
 } as const
+
+export type Labels = { readonly [K in keyof typeof enLabels]: string }
+
+export const zhCnLabels: Labels = {
+  focal: '焦距',
+  expandReadouts: '展开相机参数',
+  collapseReadouts: '收起相机参数',
+  filmback: '画幅',
+  focus: '对焦',
+  iris: '光圈',
+  hold: 'HOLD',
+  holdLock: 'HOLD 锁定',
+  lock: '锁定',
+  firstOnly: '仅首端',
+  operator: '主控',
+  viewer: '观看',
+  zero: '归零',
+  killRoll: '消滚转',
+  lens: '镜头',
+  camera: '相机',
+  viewfinder: '取景器',
+  uiScale: '界面缩放',
+  decreaseScale: '缩小界面',
+  increaseScale: '放大界面',
+  language: '界面语言',
+  langAuto: '跟随系统',
+  langEn: 'English',
+  langZh: '简体中文',
+  scale: '缩放',
+  joysticks: '摇杆',
+  sticks: '摇杆',
+  bookmarks: '书签',
+  takes: 'Take',
+  timeline: '时间轴',
+  dolly: '推拉 / 平移',
+  crane: '升降 / 摇镜',
+  local: '局部',
+  planar: '平面',
+  localFlight: '局部飞行',
+  rec: 'REC',
+  live: 'LIVE',
+  idle: '待机',
+  noDcc: '未连DCC',
+  fps: 'FPS',
+  timecode: '时间码',
+  show: '显示 HUD',
+  hide: '隐藏 HUD',
+  close: '关闭面板',
+  leftDial: '左拨轮',
+  rightDial: '右拨轮',
+  coarse: '预设环',
+  fine: '微调环',
+  fineMode: '微调',
+  presetMode: '预设',
+  speed: '速度',
+  focalLength: '焦距',
+  focusDistance: '对焦距离',
+  activeCamera: '当前相机',
+  sensor: '传感器',
+  fov: '水平视场角',
+  aspect: '画幅遮罩',
+  opacity: '遮罩不透明度',
+  guides: '构图辅助线',
+  reticle: '中心准星',
+  tally: '录制红框',
+  off: '关',
+  thirds: '三分线',
+  safe: '安全框',
+  golden: '黄金比例',
+  crosshair: '十字线',
+  cross: '十字',
+  dot: '圆点',
+  brackets: '方括号',
+  uniform: '统一缩放',
+  reset: '重置',
+  posStab: '位移防抖',
+  rotStab: '旋转防抖',
+  dual: '双摇杆',
+  flight: '移动模式',
+  moveSpeed: '移动速度',
+  lookSpeed: '转向速度',
+  invertPan: '反转水平转向',
+  invertTilt: '反转俯仰转向',
+  save: '保存',
+  prev: '上一个',
+  next: '下一个',
+  delete: '删除',
+  newTake: '新建 Take',
+  active: '当前',
+  pan: '水平',
+  tilt: '俯仰',
+  roll: '滚转',
+  bm: '书签',
+  play: '播放',
+  pause: '暂停',
+  stop: '停止录制',
+  start: '跳至开头',
+  end: '跳至结尾',
+  back: '上一帧',
+  forward: '下一帧',
+  loop: '循环播放',
+  scrub: '拖动帧位置',
+  frame: '帧',
+  framePrefix: 'F',
+  take: 'Take',
+  bookmark: '书签',
+  nameBookmark: '命名书签',
+  nameTake: '命名 Take',
+  noBookmarks: '暂无书签',
+  noTakes: '暂无 Take',
+  inf: '∞',
+  mock: 'MOCK',
+  viewport: '视口预设',
+  backdrop: '背景',
+  full: '全窗口',
+  tablet43: '平板 4:3',
+  tabletWide: '宽屏平板',
+  desktop: '显示器 16:9',
+  phone: '宽屏手机',
+  studio: '3D 影棚',
+  checker: '透明棋盘格',
+  dark: '深色',
+  bright: '明亮日光',
+  connected: 'DCC 已连接',
+  sway: 'ARKit 手持晃动',
+  inspector: '桥接消息监视器',
+  confirm: '确定',
+  cancel: '取消',
+  cameraA: 'CAM A',
+  tracking: '追踪',
+  control: '控制',
+  stage: 'STAGE',
+  subject: 'A',
+  digital: '16:9 数字',
+  digitalFilm: '16:9 数字电影',
+  fullFrame: '全画幅',
+  super35: 'Super 35',
+  alexa: 'ARRI Alexa LF',
+  red: 'RED V-Raptor VV',
+  sixteen: '16mm',
+  simulator: '模拟控制',
+  preferences: '拨轮绑定',
+  x: 'X',
+  y: 'Y',
+  z: 'Z',
+  empty: '—',
+  on: '开',
+  left: '左侧栏',
+  right: '右侧栏',
+  current: '当前帧',
+}
+
+export const L = enLabels
+
+export function detectBrowserLanguage(): ResolvedLanguage {
+  if (typeof navigator === 'undefined') {
+    return 'en'
+  }
+  const primary =
+    (Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages[0]
+      : navigator.language) ?? ''
+  return primary.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
+}
+
+export function resolveHudLanguage(
+  pref?: HudLanguage,
+  hostResolved?: ResolvedLanguage,
+): ResolvedLanguage {
+  if (pref === 'en' || pref === 'zh-CN') {
+    return pref
+  }
+  if (hostResolved === 'en' || hostResolved === 'zh-CN') {
+    return hostResolved
+  }
+  return detectBrowserLanguage()
+}
+
+export function getLabels(locale: ResolvedLanguage): Labels {
+  return locale === 'zh-CN' ? zhCnLabels : enLabels
+}
+
+export const LocaleContext = createContext<ResolvedLanguage>('en')
+
+export function useLabels(): Labels {
+  return getLabels(useContext(LocaleContext))
+}
+
 export const filmbacks = [
-  { name: L.digital, width: 24, height: 13.5 },
-  { name: L.fullFrame, width: 36, height: 24 },
-  { name: L.super35, width: 24.89, height: 18.66 },
-  { name: L.alexa, width: 36.7, height: 25.54 },
-  { name: L.red, width: 40.96, height: 21.6 },
-  { name: L.sixteen, width: 10.26, height: 7.49 },
-]
-export const focusText = (cm: number) => {
+  { id: '16:9 Digital', labelKey: 'digital', longLabelKey: 'digitalFilm', width: 24, height: 13.5 },
+  { id: 'Full Frame', labelKey: 'fullFrame', width: 36, height: 24 },
+  { id: 'Super 35', labelKey: 'super35', width: 24.89, height: 18.66 },
+  { id: 'ARRI Alexa LF', labelKey: 'alexa', width: 36.7, height: 25.54 },
+  { id: 'RED V-Raptor VV', labelKey: 'red', width: 40.96, height: 21.6 },
+  { id: '16mm', labelKey: 'sixteen', width: 10.26, height: 7.49 },
+] as const
+
+export const focusText = (cm: number, labels: Labels = enLabels) => {
   if (cm >= 1e8) {
-    return L.inf
+    return labels.inf
   }
   return cm < 100 ? Math.round(cm) + ' cm' : (cm / 100).toFixed(2) + ' m'
 }
+
 export const formatNumber = (n: number) => String(Number(n.toFixed(2)))
-export function filmbackText({ filmbackName, filmWidthMm, filmHeightMm }: HudState['camera']) {
-  if (filmbacks.some((preset) => preset.name === filmbackName)) {
-    return filmbackName
+
+export function filmbackText(
+  { filmbackName, filmWidthMm, filmHeightMm }: HudState['camera'],
+  labels: Labels = enLabels,
+) {
+  const preset = filmbacks.find((item) => item.id === filmbackName)
+  if (preset) {
+    return labels[preset.labelKey]
   }
   if (filmWidthMm > 0 && filmHeightMm > 0) {
     return `${formatNumber(filmWidthMm)}×${formatNumber(filmHeightMm)} mm`
   }
-  return filmbackName || L.empty
+  return filmbackName || labels.empty
 }
+
 export const frameText = (frame: number) =>
   String(Math.abs(frame))
     .padStart(4, '0')

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact'
-import { L } from './labels'
+import { useLabels } from './labels'
 
 const paths = {
   lens: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20z M12 6a6 6 0 1 1 0 12 6 6 0 1 1 0-12z M10 10l4 4',
@@ -77,19 +77,30 @@ export function Slider({
   )
 }
 export function UiScaleControl({ value, onChange }: { value: number; onChange: (scale: number) => void }) {
+  const L = useLabels()
   const readout = value.toFixed(2) + '×'
   return (
-    <div class="ui-scale-control" role="group" aria-label={L.uiScale}>
+    <div class="ui-scale-control" role="group" aria-label={L.uiScale} data-control="ui-scale">
       <div class="data-line">
         {L.uiScale}
         <b>{readout}</b>
       </div>
       <div class="scale-stepper">
-        <button aria-label={L.decreaseScale} disabled={value <= 0.75} onClick={() => onChange(value - 0.05)}>
+        <button
+          data-action="scale-down"
+          aria-label={L.decreaseScale}
+          disabled={value <= 0.75}
+          onClick={() => onChange(value - 0.05)}
+        >
           −
         </button>
         <output>{readout}</output>
-        <button aria-label={L.increaseScale} disabled={value >= 1.5} onClick={() => onChange(value + 0.05)}>
+        <button
+          data-action="scale-up"
+          aria-label={L.increaseScale}
+          disabled={value >= 1.5}
+          onClick={() => onChange(value + 0.05)}
+        >
           +
         </button>
       </div>
@@ -130,16 +141,22 @@ export function Select<T extends string>({
   value,
   options,
   onChange,
+  dataControl,
 }: {
   label: string
   value: T
   options: readonly (readonly [T, string])[]
   onChange: (n: T) => void
+  dataControl?: string
 }) {
   return (
     <label class="select">
       <span>{label}</span>
-      <select value={value} onChange={(e) => onChange(e.currentTarget.value as T)}>
+      <select
+        data-control={dataControl}
+        value={value}
+        onChange={(e) => onChange(e.currentTarget.value as T)}
+      >
         {options.map(([key, name]) => (
           <option key={key} value={key}>
             {name}
@@ -152,23 +169,26 @@ export function Select<T extends string>({
 export function Panel({
   title,
   side,
+  tab,
   close,
   children,
 }: {
   title: string
   side: string
+  tab?: string
   close: () => void
   children: ComponentChildren
 }) {
+  const L = useLabels()
   return (
-    <section class={'panel ' + side} aria-label={title}>
+    <section class={'panel ' + side} aria-label={title} data-panel-tab={tab}>
       <header>
         <h2>{title}</h2>
         <button aria-label={L.close} onClick={close}>
           <Icon name="close" />
         </button>
       </header>
-      <div key={title} class="panel-scroll">
+      <div key={tab ?? title} class="panel-scroll">
         {children}
       </div>
     </section>
@@ -176,8 +196,14 @@ export function Panel({
 }
 export type EarTab = 'lens' | 'camera' | 'viewfinder' | 'scale' | 'joysticks' | 'bookmarks' | 'takes'
 export function RailButton({ tab, active, open }: { tab: EarTab; active: boolean; open: () => void }) {
+  const L = useLabels()
   return (
-    <button class={'rail-key ' + (active ? 'selected' : '')} aria-expanded={active} onClick={open}>
+    <button
+      class={'rail-key ' + (active ? 'selected' : '')}
+      data-tab={tab}
+      aria-expanded={active}
+      onClick={open}
+    >
       <Icon name={tab} />
       <span>{L[tab]}</span>
     </button>

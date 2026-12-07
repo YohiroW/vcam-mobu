@@ -1,5 +1,5 @@
 import type { HudState } from '../bridge/protocol'
-import { L } from '../ui/labels'
+import { useLabels } from '../ui/labels'
 export type Backdrop = 'studio' | 'checker' | 'dark' | 'bright'
 
 function Wheel({ x, y, r }: { x: number; y: number; r: number }) {
@@ -54,6 +54,7 @@ function Coupe() {
   )
 }
 export function StudioViewport({ s, backdrop }: { s: HudState; backdrop: Backdrop }) {
+  const L = useLabels()
   if (backdrop !== 'studio') {
     return <div class={'backdrop ' + backdrop} aria-hidden="true" />
   }

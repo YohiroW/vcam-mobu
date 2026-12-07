@@ -121,6 +121,8 @@ HudBridge::HudBridge() {
             {"activeBookmarkId", nullptr},
             {"viewfinder",
              {{"uiScale", 1.0},
+              {"language", "auto"},
+              {"resolvedLanguage", resolveHudLanguage("auto")},
               {"matteAspect", "off"},
               {"matteOpacity", 0.75},
               {"guide", "off"},
@@ -145,6 +147,9 @@ bool HudBridge::validCommand(const Json& cmd) {
   }
   if (type == "setUiScale") {
     return fields(cmd, {"scale"}) && number(cmd["scale"], 0.75, 1.5);
+  }
+  if (type == "setLanguage") {
+    return fields(cmd, {"language"}) && oneOf(cmd["language"], {"auto", "en", "zh-CN"});
   }
   if (type == "requestStringPrompt") {
     return fields(cmd, {"requestId", "title", "defaultValue"}) && integer(cmd["requestId"], -32768, 32767) &&
@@ -276,6 +281,10 @@ std::optional<HudBridge::Json> HudBridge::applyCommand(const Json& cmd) {
     setUiScale(cmd["scale"]);
     return std::nullopt;
   }
+  if (type == "setLanguage") {
+    setLanguage(cmd["language"].get_ref<const std::string&>());
+    return std::nullopt;
+  }
   const bool connected = state_["connection"]["dccConnected"];
   if (type == "setCameraParams") {
     auto camera = state_["camera"];
@@ -343,6 +352,20 @@ void HudBridge::setUiScale(double scale) {
 
 double HudBridge::uiScale() const {
   return state_.at("viewfinder").at("uiScale");
+}
+
+void HudBridge::setLanguage(std::string_view language) {
+  const std::string normalized = normalizeHudLanguage(language);
+  const std::string resolved = resolveHudLanguage(normalized);
+  patch({{"viewfinder", {{"language", normalized}, {"resolvedLanguage", resolved}}}});
+}
+
+std::string HudBridge::language() const {
+  return state_.at("viewfinder").at("language");
+}
+
+std::string HudBridge::resolvedLanguage() const {
+  return state_.at("viewfinder").at("resolvedLanguage");
 }
 
 void HudBridge::takeAction(const Json& cmd) {

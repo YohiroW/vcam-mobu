@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { HudController } from '../bridge/controller'
 import { bindDrag, StickTracker, type Point, type Side } from '../input/touchTracker'
-import { L } from './labels'
+import { useLabels } from './labels'
 
 function Stick({
   side,
@@ -14,6 +14,7 @@ function Stick({
   wake: () => void
   local: boolean
 }) {
+  const L = useLabels()
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = ref.current!

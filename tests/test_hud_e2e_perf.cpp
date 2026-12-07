@@ -233,36 +233,40 @@ void runHudE2ePerf(const char* hudDir) {
   state["transport"]["isRecording"] = true;
   state["takes"] = Json::array({{{"name", "Take 001"}, {"startFrame", 0}, {"stopFrame", 300}}});
   state["bookmarks"] = Json::array({{{"id", "bm-1"}, {"name", "Wide"}, {"index", 1}, {"focalLengthMm", 35}}});
-  hud->postHostMessageJson(snapshot.dump());
-  for (const auto [width, height] : {std::pair{1024u, 768u}, {2388u, 1668u}, {1280u, 720u}, {2390u, 1170u}}) {
-    resizeHud(*hud, width, height);
-    const auto layout = vcam::computeHudViewportLayout(width, height);
-    double previousTop = 0, previousRail = 0;
-    for (double scale : {0.75, 1.0, 1.50}) {
-      state["viewfinder"]["uiScale"] = scale;
-      hud->postHostMessageJson(snapshot.dump());
-      std::cout << std::format("[Layout] {}x{} DIP, UI {:.2f}x: ", layout.logicalWidth,
-                               layout.logicalHeight, scale) << std::flush;
-      const auto report = results.probe(*hud, {{"type", "auditLayout"}, {"width", layout.logicalWidth},
-                                               {"height", layout.logicalHeight}, {"scale", scale}});
-      const double top = report.at("topHeight"), rail = report.at("railWidth");
-      require(top > previousTop && rail > previousRail, "Topbar height and rail width must grow at each scale");
-      previousTop = top;
-      previousRail = rail;
-      std::cout << std::format("top/rail/dial {:.2f}/{:.2f}/{:.2f} px, edges L/R/actions {:.2f}/{:.2f}/{:.2f} px, "
-                               "gear status/reveal {:.2f}/{:.2f} px, center {:.2f}%, with panel min {:.2f}%\n",
-                               top, rail, report.at("dialWidth").get<double>(),
-                               report.at("left").get<double>(), report.at("right").get<double>(),
-                               report.at("actions").get<double>(), report.at("gear").get<double>(),
-                               report.at("reveal").get<double>(), report.at("clear").get<double>(),
-                               report.at("minPanelClear").get<double>());
-      checkPaint(*hud, source, width, height);
-      if (layout.deviceScaleFactor > 1 && scale >= 1) {
-        checkTouches(*hud, results, layout, report);
+  for (const char* lang : {"en", "zh-CN"}) {
+    state["viewfinder"]["language"] = lang;
+    state["viewfinder"]["resolvedLanguage"] = lang;
+    hud->postHostMessageJson(snapshot.dump());
+    for (const auto [width, height] : {std::pair{1024u, 768u}, {2388u, 1668u}, {1280u, 720u}, {2390u, 1170u}}) {
+      resizeHud(*hud, width, height);
+      const auto layout = vcam::computeHudViewportLayout(width, height);
+      double previousTop = 0, previousRail = 0;
+      for (double scale : {0.75, 1.0, 1.50}) {
+        state["viewfinder"]["uiScale"] = scale;
+        hud->postHostMessageJson(snapshot.dump());
+        std::cout << std::format("[Layout][{}] {}x{} DIP, UI {:.2f}x: ", lang, layout.logicalWidth,
+                                 layout.logicalHeight, scale) << std::flush;
+        const auto report = results.probe(*hud, {{"type", "auditLayout"}, {"width", layout.logicalWidth},
+                                                 {"height", layout.logicalHeight}, {"scale", scale}});
+        const double top = report.at("topHeight"), rail = report.at("railWidth");
+        require(top > previousTop && rail > previousRail, "Topbar height and rail width must grow at each scale");
+        previousTop = top;
+        previousRail = rail;
+        std::cout << std::format("top/rail/dial {:.2f}/{:.2f}/{:.2f} px, edges L/R/actions {:.2f}/{:.2f}/{:.2f} px, "
+                                 "gear status/reveal {:.2f}/{:.2f} px, center {:.2f}%, with panel min {:.2f}%\n",
+                                 top, rail, report.at("dialWidth").get<double>(),
+                                 report.at("left").get<double>(), report.at("right").get<double>(),
+                                 report.at("actions").get<double>(), report.at("gear").get<double>(),
+                                 report.at("reveal").get<double>(), report.at("clear").get<double>(),
+                                 report.at("minPanelClear").get<double>());
+        checkPaint(*hud, source, width, height);
+        if (layout.deviceScaleFactor > 1 && scale >= 1) {
+          checkTouches(*hud, results, layout, report);
+        }
       }
+      results.probe(*hud, {{"type", "auditScaleSteps"}, {"width", layout.logicalWidth}, {"height", layout.logicalHeight}});
+      std::cout << std::format("[Layout][{}] All 16 stepper settings passed.\n", lang);
     }
-    results.probe(*hud, {{"type", "auditScaleSteps"}, {"width", layout.logicalWidth}, {"height", layout.logicalHeight}});
-    std::cout << "[Layout] All 16 stepper settings passed.\n";
   }
 
   vcam::D3D11HudCompositor compositor;

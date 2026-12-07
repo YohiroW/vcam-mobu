@@ -52,6 +52,10 @@ const requestId = numeric(-32768, 32767, true)
 const normalized = numeric(-1, 1)
 const speed = numeric(0.1, 5)
 export const isUiScale = numeric(0.75, 1.5)
+export const isHudLanguage = choices('auto', 'en', 'zh-CN')
+export const isResolvedLanguage = choices('en', 'zh-CN')
+export type HudLanguage = Valid<typeof isHudLanguage>
+export type ResolvedLanguage = Valid<typeof isResolvedLanguage>
 const flightMode = choices('planar', 'localFlight')
 export type Vec3 = [number, number, number]
 export type Vec2 = [number, number]
@@ -125,6 +129,10 @@ const viewfinder = {
   reticle: choices('off', 'cross', 'dot', 'brackets'),
   tallyBorder: bool,
 }
+const viewfinderLocale = {
+  language: isHudLanguage,
+  resolvedLanguage: isResolvedLanguage,
+}
 const collections = {
   takes: list(object({ name: string, startFrame: frame, stopFrame: frame })),
   bookmarks: list(object({ id: string, index: count, name: string }, { focalLengthMm: positive })),
@@ -138,7 +146,7 @@ const state = object(
     modifiers: object(modifiers),
     joysticks: object(joysticks),
     transport: object(transport),
-    viewfinder: object(viewfinder),
+    viewfinder: object(viewfinder, viewfinderLocale),
     ...collections,
   },
   active,
@@ -152,7 +160,7 @@ const patch = object(
     modifiers: object({}, modifiers),
     joysticks: object({}, joysticks),
     transport: object({}, transport),
-    viewfinder: object({}, viewfinder),
+    viewfinder: object({}, { ...viewfinder, ...viewfinderLocale }),
     ...collections,
     ...active,
   },
@@ -235,6 +243,7 @@ const hud = [
   object({ type: choices('requestStringPrompt'), requestId, title: string, defaultValue: string }),
   object({ type: choices('setHudVisibility'), hidden: bool }),
   object({ type: choices('setUiScale'), scale: isUiScale }),
+  object({ type: choices('setLanguage'), language: isHudLanguage }),
 ] as const
 export type HostToHudMessage = Valid<(typeof host)[number]>
 export type HudToHostMessage = Valid<(typeof hud)[number]>

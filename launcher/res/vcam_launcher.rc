@@ -1,0 +1,3 @@
+#include "resource.h"
+
+IDI_VCAM_APP ICON "vcam_launcher.ico"

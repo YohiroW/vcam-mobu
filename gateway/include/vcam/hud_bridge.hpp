@@ -32,6 +32,9 @@ public:
   std::optional<Json> applyCommand(const Json& command);
   void setUiScale(double scale);
   double uiScale() const;
+  void setLanguage(std::string_view language);
+  std::string language() const;
+  std::string resolvedLanguage() const;
   void receiveMobuState(const ipc::MobuState& state, bool hasCameraPose = true);
   void setConnected(bool connected);
   void setSessionSummary(const SessionSummary& summary);
