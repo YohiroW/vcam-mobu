@@ -6,7 +6,7 @@ Run commands from the repository root. For the packaged install, follow the [qui
 
 Double-click `build.cmd` in the repository root or run it from a terminal. It loads the Visual Studio x64 toolchain, installs HUD dependencies from the lockfile, then builds the HUD, gateway, launcher, CEF helper and MotionBuilder plug-in. The default MotionBuilder 2026 build writes native outputs to `build/` and the HUD bundle to `hud/dist/`.
 
-Install PowerShell 7.2 or later, Visual Studio 2026 or Build Tools with the x64 C++ toolchain and Windows SDK, CMake 3.25 or later, Ninja, Git, Perl, Python 3, Node.js, and the pnpm version pinned in `hud/package.json`. Visual Studio's CMake tools component can provide CMake and Ninja. The default plug-in build expects the MotionBuilder 2026 OpenReality SDK. The first build fetches dependencies, including the CEF runtime. The console shows dependency download and extraction steps, and prints the current build stage and elapsed time every 10 seconds during long steps.
+Install PowerShell 7.2 or later, Visual Studio 2026 or Build Tools with the x64 C++ toolchain and Windows SDK, CMake 3.25 or later, Ninja, Git, Perl, Python 3, Node.js, and the pnpm version pinned in `hud/package.json`. Visual Studio's CMake tools component can provide CMake and Ninja. The default plug-in build expects the MotionBuilder 2026 OpenReality SDK. The first build fetches dependencies, including the CEF runtime. The console shows dependency download and extraction steps. When a step is silent for 10 seconds, it prints the current stage and elapsed time, repeating every 10 seconds while the step stays silent.
 
 ```powershell
 .\build.cmd -Test

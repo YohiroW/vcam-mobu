@@ -36,5 +36,11 @@ goto finish
 set "BUILD_EXIT=1"
 
 :finish
+if not "%BUILD_EXIT%"=="0" (
+    echo.
+    echo ============================================================
+    echo Build FAILED ^(exit code %BUILD_EXIT%^). Check the log above for details.
+    echo ============================================================
+)
 if "%~1"=="" pause
 exit /b %BUILD_EXIT%

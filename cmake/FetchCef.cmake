@@ -1,17 +1,23 @@
+include("${CMAKE_CURRENT_LIST_DIR}/FetchCefDownload.cmake")
+
 # CEF's find module rewrites CMAKE_CXX_FLAGS. Keep the wrapper in its own scope.
 function(vcam_configure_cef)
   if(VCAM_CEF_ROOT)
     get_filename_component(CEF_ROOT "${VCAM_CEF_ROOT}" ABSOLUTE)
   else()
+    set(VCAM_CEF_URL "https://cef-builds.spotifycdn.com/cef_binary_156.0.34+g69a489b+chromium-156.0.8078.129_windows64_minimal.tar.xz")
+    set(VCAM_CEF_SHA1 "e349d652bb2762df551f9b67535475ec89947841")
+    vcam_ensure_cef_archive("${VCAM_CEF_URL}" "${VCAM_CEF_SHA1}" "${FETCHCONTENT_BASE_DIR}" "cef_minimal.tar.xz")
     FetchContent_Declare(vcam_cef
-      URL "https://cef-builds.spotifycdn.com/cef_binary_156.0.34+g69a489b+chromium-156.0.8078.129_windows64_minimal.tar.xz"
-      URL_HASH SHA1=e349d652bb2762df551f9b67535475ec89947841
+      URL "${VCAM_CEF_URL}"
+      URL_HASH "SHA1=${VCAM_CEF_SHA1}"
       DOWNLOAD_DIR "${FETCHCONTENT_BASE_DIR}"
       DOWNLOAD_NAME cef_minimal.tar.xz
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       SOURCE_SUBDIR unused-cef-examples)
     FetchContent_MakeAvailable(vcam_cef)
     set(CEF_ROOT "${vcam_cef_SOURCE_DIR}")
+    message(STATUS "CEF runtime ready: ${CEF_ROOT}")
   endif()
   # The Windows packager reads the notices from the dependencies used by this build.
   configure_file("${CMAKE_CURRENT_LIST_DIR}/release-licenses.txt.in"
