@@ -31,6 +31,14 @@ void checkConfig(const fs::path& path) {
                         false, false, "All", "System", "zh-CN"};
   require(saveLauncherConfig(path, defaults) && saveLauncherConfig(path, custom), "atomic create and replace");
   require(loadLauncherConfig(path) == custom, "all fields round trip");
+  for (const auto* year : {"2024", "2025", "2026"}) {
+    custom.mobuVersion = year;
+    require(saveLauncherConfig(path, custom) && loadLauncherConfig(path).mobuVersion == year,
+            "MotionBuilder version round trip");
+  }
+  std::ofstream(path) << R"({"mobuVersion":"2027","friendlyName":"Stage A"})";
+  const auto migrated = loadLauncherConfig(path);
+  require(migrated.mobuVersion == "2026" && migrated.friendlyName == "Stage A", "retired MotionBuilder version");
   std::ofstream(path) << R"({"wsPort":99999,"fps":-2,"bitrateMbps":103,"maxClients":18446744073709551615,
                             "hudScale":1.126,"source":3,"encoder":"other","enableHud":"yes","friendlyName":"🦊","language":"fr"})";
   auto clamped = loadLauncherConfig(path);

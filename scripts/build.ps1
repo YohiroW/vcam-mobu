@@ -4,7 +4,8 @@ param(
     [switch] $GatewayOnly,
     [string] $MobuSdkDir,
     [string] $CefRoot,
-    [switch] $Test
+    [switch] $Test,
+    [ValidateSet('2024', '2025', '2026', '2027')] [string] $MobuVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,18 +13,37 @@ $repo = Split-Path $PSScriptRoot -Parent
 $preset = 'windows-relwithdebinfo'
 $buildDir = 'build'
 $plugin = 'ON'
+$sdkPath = $null
 if ($GatewayOnly) {
-    if ($MobuSdkDir) {
-        throw '-MobuSdkDir requires a MotionBuilder plug-in build. Omit -GatewayOnly to build the plug-in.'
+    if ($MobuSdkDir -or $MobuVersion) {
+        throw '-MobuSdkDir and -MobuVersion require a MotionBuilder plug-in build.'
     }
     $buildDir = 'build-gateway'
     $plugin = 'OFF'
+} else {
+    . (Join-Path $PSScriptRoot 'mobu_versions.ps1')
+    if (!$MobuSdkDir) {
+        $MobuSdkDir = $env:MOBU_SDK_DIR
+    }
+    if ($MobuSdkDir) {
+        $sdkPath = (Resolve-Path -LiteralPath $MobuSdkDir).ProviderPath
+        $sdkYear = Get-MobuBinaryVersion (Join-Path $sdkPath 'lib/x64/fbsdk.lib')
+        if ($sdkYear -notin $mobuReleases -or ($MobuVersion -and $sdkYear -ne $MobuVersion)) {
+            throw "OpenRealitySDK $sdkYear in $sdkPath does not match the requested MotionBuilder release ($MobuVersion)."
+        }
+        $MobuVersion = $sdkYear
+    } elseif (!$MobuVersion) {
+        $MobuVersion = '2026'
+    }
+    $buildDir = Get-MobuBuildFolder $MobuVersion
 }
 
 $configureArgs = @('--preset', $preset, '-B', $buildDir, '-DFETCHCONTENT_QUIET=OFF',
     '-DVCAM_ENABLE_CEF_HUD=ON', "-DVCAM_BUILD_MOBU_PLUGIN=$plugin")
-if ($MobuSdkDir) {
-    $sdkPath = (Resolve-Path -LiteralPath $MobuSdkDir).ProviderPath
+if ($MobuVersion) {
+    $configureArgs += "-DMOBU_VERSION:STRING=$MobuVersion"
+}
+if ($sdkPath) {
     $configureArgs += "-DMOBU_SDK_DIR:PATH=$sdkPath"
 }
 if ($CefRoot) {

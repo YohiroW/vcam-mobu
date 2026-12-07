@@ -70,7 +70,7 @@ LauncherConfig readConfig(const Json& json) {
   choice("source", cfg.source, {"auto", "mobu", "pattern"});
   choice("controlPolicy", cfg.controlPolicy, {"queue", "lock", "first-only"});
   choice("qualityPolicy", cfg.qualityPolicy, {"operator", "first"});
-  choice("mobuVersion", cfg.mobuVersion, {"2024", "2026", "All"});
+  choice("mobuVersion", cfg.mobuVersion, {"2024", "2025", "2026", "All"});
   choice("mobuInstallMode", cfg.mobuInstallMode, {"UserEnv", "System"});
   choice("language", cfg.language, {"auto", "en", "zh-CN"});
   flag("enableHud", cfg.enableHud);

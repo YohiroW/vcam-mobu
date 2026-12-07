@@ -97,7 +97,7 @@ struct LauncherStrings {
 
   const wchar_t* fieldMobuVersion;
   const wchar_t* fieldInstallMode;
-  std::array<const wchar_t*, 3> versionOptions;
+  std::array<const wchar_t*, 4> versionOptions;
   std::array<const wchar_t*, 2> modeOptions;
 
   const wchar_t* setupPluginHeading;

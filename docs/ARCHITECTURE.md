@@ -2,7 +2,7 @@
 
 ## 1. System Overview (Stages 1–4)
 
-The system decouples network streaming, hardware video encoding, and HUD composition into an independent C++20 Windows gateway process (`vcam_gateway`), keeping DCC integrations lightweight and reusable across MotionBuilder (2024 / 2026+) and future DCCs (e.g., Blender):
+The system decouples network streaming, hardware video encoding, and HUD composition into an independent C++20 Windows gateway process (`vcam_gateway`), keeping DCC integrations lightweight and reusable across MotionBuilder 2024–2026 and future DCCs (e.g., Blender):
 
 1. **Stage 1 (Implemented — Standalone C++20 VCam Gateway)**
    - Implements the exact Unreal Engine 5.8.4 `PixelStreamingVCam` / `PixelStreaming` v1 wire protocol compatible with the official iOS Unreal VCam App (both Flutter 2.3+ and legacy Swift 1.3+ clients).
@@ -77,7 +77,6 @@ The system decouples network streaming, hardware video encoding, and HUD composi
 
 ---
 
-## 3. MotionBuilder 2024 & 2026 Compatibility Plan
-- Local development uses **MotionBuilder 2026.1** (Python 3.11.9, Qt 6.5.3 / PySide6, OpenReality SDK 2026.1.0).
-- Target production also includes **MotionBuilder 2024** (Python 3.10.8, Qt 5.15.2 / PySide2).
-- The MotionBuilder C++ device plugin builds against the SDK selected with `MOBU_SDK_DIR`. It uses SDK-native layout controls. The gateway, IPC and GL capture library have no dependency on MotionBuilder, Python or Qt.
+## 3. MotionBuilder compatibility
+
+The native device links to its host year's OpenReality SDK and uses SDK-native layout controls. The gateway, IPC and GL capture library are independent of MotionBuilder, Python and Qt. The launcher passes the selected year to the installer, which checks the DLL's SDK namespace before copying it. System installation keeps each host's DLL in its own plug-in directory.

@@ -70,7 +70,7 @@ constexpr std::array<const char*, 3> kSourceKeys{"auto", "mobu", "pattern"};
 constexpr std::array<const char*, 5> kEncoderKeys{"auto", "nvenc", "amf", "qsv", "sw"};
 constexpr std::array<const char*, 3> kControlKeys{"queue", "lock", "first-only"};
 constexpr std::array<const char*, 2> kQualityKeys{"operator", "first"};
-constexpr std::array<const char*, 3> kVersionKeys{"2024", "2026", "All"};
+constexpr std::array<const char*, 4> kVersionKeys{"2024", "2025", "2026", "All"};
 constexpr std::array<const char*, 2> kModeKeys{"UserEnv", "System"};
 constexpr std::array<const char*, 3> kLanguageKeys{"auto", "zh-CN", "en"};
 
@@ -1582,6 +1582,9 @@ void Launcher::setupTool(int id) {
     args += L" -WsPort " + std::to_wstring(port);
   } else {
     args += L" -MobuVersion " + wideFromUtf8(cfg.mobuVersion) + L" -Mode " + wideFromUtf8(cfg.mobuInstallMode);
+    if (cfg.mobuVersion == "All") {
+      args += L" -MaxAutoDetectYear 2026";
+    }
     if (id == Uninstall) {
       args += L" -Uninstall";
     }

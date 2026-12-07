@@ -6,11 +6,16 @@ param(
     [string] $OutDir = (Join-Path $PSScriptRoot '..\dist'),
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')] [string] $Version = '0.1.0',
     [string] $Mobu2024PluginDir,
-    [switch] $SmokeTest
+    [switch] $SmokeTest,
+    [string] $Mobu2025PluginDir,
+    [string] $Mobu2026PluginDir,
+    [string] $Mobu2027PluginDir,
+    [ValidateSet('2024', '2025', '2026', '2027')] [string[]] $MobuVersions
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'mobu_versions.ps1')
 $build = (Resolve-Path -LiteralPath $BuildDir).ProviderPath
 $hud = (Resolve-Path -LiteralPath $HudDistDir).ProviderPath
 $outputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
@@ -206,23 +211,54 @@ try {
     foreach ($file in (Get-ChildItem -LiteralPath $hud -Recurse -Force -File)) {
         Stage-File $file.FullName ('hud/' + [IO.Path]::GetRelativePath($hud, $file.FullName).Replace('\','/'))
     }
-    Stage-File (Join-Path $build 'plugins\motionbuilder\or_vcam_mobu.dll') 'plugins/mobu2026/or_vcam_mobu.dll'
-    $plugin2024 = Join-Path $repo 'build-2024\plugins\motionbuilder\or_vcam_mobu.dll'
-    if ($Mobu2024PluginDir) {
-        $plugin2024 = Join-Path (Resolve-Path -LiteralPath $Mobu2024PluginDir).ProviderPath 'or_vcam_mobu.dll'
+    $pluginFile = 'or_vcam_mobu.dll'
+    $primaryPlugin = Join-Path $build "plugins\motionbuilder\$pluginFile"
+    $primaryYear = $null
+    if (Test-Path -LiteralPath $primaryPlugin -PathType Leaf) {
+        $primaryYear = Get-MobuBinaryVersion $primaryPlugin
+        if ($primaryYear -notin $mobuReleases) {
+            throw "Unsupported MotionBuilder $primaryYear in $primaryPlugin."
+        }
     }
-    if ($Mobu2024PluginDir -or (Test-Path -LiteralPath $plugin2024 -PathType Leaf)) {
-        Stage-File $plugin2024 'plugins/mobu2024/or_vcam_mobu.dll'
+    $includedYears = foreach ($year in $mobuReleases) {
+        if ($MobuVersions -and $year -notin $MobuVersions) {
+            continue
+        }
+        $override = $PSBoundParameters["Mobu${year}PluginDir"]
+        if ($override) {
+            $source = Join-Path $override $pluginFile
+        } elseif ($year -eq $primaryYear) {
+            $source = $primaryPlugin
+        } else {
+            $source = Join-Path $repo "$(Get-MobuBuildFolder $year)\plugins\motionbuilder\$pluginFile"
+        }
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
+            if ($override -or $MobuVersions) {
+                throw "Missing MotionBuilder $year plug-in: $source"
+            }
+            continue
+        }
+        $source = (Resolve-Path -LiteralPath $source).ProviderPath
+        $sourceYear = Get-MobuBinaryVersion $source
+        if ($sourceYear -ne $year) {
+            # An older build/ tree can hold a different SDK. Its DLL is already
+            # accounted for under primaryYear when discovering available builds.
+            if (!$override -and !$MobuVersions -and $source -eq $primaryPlugin) {
+                continue
+            }
+            throw "$source was built for MotionBuilder $sourceYear. Cannot package it for $year."
+        }
+        Stage-File $source "plugins/mobu$year/$pluginFile"
+        $year
     }
-    foreach ($script in @('install_mobu_plugin.ps1', 'configure_firewall.ps1')) {
+    if (!$includedYears) {
+        throw 'Build at least one MotionBuilder plug-in before packaging.'
+    }
+    foreach ($script in @('install_mobu_plugin.ps1', 'mobu_versions.ps1', 'configure_firewall.ps1')) {
         Stage-File (Join-Path $PSScriptRoot $script) "scripts/$script"
     }
 
-    $supported = if ($manifest.Contains('plugins/mobu2024/or_vcam_mobu.dll')) {
-        '2024 and 2026'
-    } else {
-        '2026'
-    }
+    $supported = $includedYears -join ', '
     [IO.File]::WriteAllText((Join-Path $stage 'README.txt'), @"
 Unreal VCam for MotionBuilder $Version
 Windows x64. Included MotionBuilder plug-ins: $supported.
@@ -230,8 +266,7 @@ Windows x64. Included MotionBuilder plug-ins: $supported.
 1. Extract the whole ZIP into a permanent folder. Install the Microsoft Visual C++ x64 runtime if needed.
 2. Close MotionBuilder. Open vcam_launcher.exe, select your MotionBuilder version and click Install MoBu Plugin.
    UserEnv installs for the current user. Sign out and back in to refresh the plug-in path.
-   Use System to install directly into each host when running 2024 and 2026 side by side.
-   MotionBuilder 2024 needs the DLL built for 2024. Check the included versions above.
+   For side-by-side releases, select System. Each host needs its matching DLL listed above.
 3. Click Configure Windows Firewall and approve the Windows elevation prompt.
 4. Click Start Gateway. In MotionBuilder, add Unreal VCam from Templates > Devices, choose
    Create VCam Camera, and enable Online and Live.
@@ -255,7 +290,9 @@ Windows x64. Included MotionBuilder plug-ins: $supported.
         $savedLocal = $env:LOCALAPPDATA
         try {
             $env:LOCALAPPDATA = Join-Path $work 'smoke-user'
-            & (Join-Path $stage 'scripts\install_mobu_plugin.ps1') -MobuVersion 2026 -Mode UserEnv -DryRun
+            foreach ($year in $includedYears) {
+                & (Join-Path $stage 'scripts\install_mobu_plugin.ps1') -MobuVersion $year -Mode UserEnv -DryRun
+            }
             if (Test-Path -LiteralPath $env:LOCALAPPDATA) {
                 throw 'Installer dry run created files.'
             }

@@ -91,11 +91,11 @@ constexpr LauncherStrings kEnStrings{
 
     .fieldMobuVersion = L"MotionBuilder Version",
     .fieldInstallMode = L"Install Mode",
-    .versionOptions = {L"2024", L"2026", L"All"},
+    .versionOptions = {L"2024", L"2025", L"2026", L"All installed"},
     .modeOptions = {L"UserEnv (No Admin)", L"System"},
 
     .setupPluginHeading = L"MotionBuilder Plug-in",
-    .setupPluginDesc = L"UserEnv installs under your profile with no admin prompt. Use System for 2024 & 2026 side by side.",
+    .setupPluginDesc = L"UserEnv installs under your profile. Use System for side-by-side MotionBuilder versions.",
     .setupFirewallHeading = L"Firewall & Diagnostics",
     .setupFirewallDesc = L"Allow UDP discovery (230.0.0.3:6667) and WebSocket signalling for vcam_gateway.exe.",
     .setupTargetLabel = L"Target Rule & Storage",
@@ -228,11 +228,11 @@ constexpr LauncherStrings kZhCnStrings{
 
     .fieldMobuVersion = L"MotionBuilder 版本",
     .fieldInstallMode = L"安装模式",
-    .versionOptions = {L"2024", L"2026", L"全部 (2024 & 2026)"},
+    .versionOptions = {L"2024", L"2025", L"2026", L"所有已安装版本"},
     .modeOptions = {L"用户目录 (免管理员)", L"系统目录 (需管理员)"},
 
     .setupPluginHeading = L"MotionBuilder 插件",
-    .setupPluginDesc = L"用户目录模式无需管理员权限；若同时使用 2024 与 2026，请选系统目录。",
+    .setupPluginDesc = L"用户目录模式无需管理员权限。同时使用多个 MotionBuilder 版本时，请选系统目录。",
     .setupFirewallHeading = L"防火墙与诊断",
     .setupFirewallDesc = L"为 vcam_gateway.exe 放行 UDP 发现端口 (230.0.0.3:6667) 与 WebSocket 信令端口。",
     .setupTargetLabel = L"目标规则与配置位置",

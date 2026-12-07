@@ -3,6 +3,14 @@ target_compile_options(vcam_launcher_tests PRIVATE /W4 /utf-8)
 target_link_libraries(vcam_launcher_tests PRIVATE vcam_launcher_core shell32)
 add_test(NAME vcam_launcher_tests COMMAND vcam_launcher_tests)
 
+if(WIN32)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME vcam_mobu_install_test
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_mobu_install.py")
+  endif()
+endif()
+
 add_executable(vcam_protocol_tests
   test_protocol.cpp
 )

@@ -39,9 +39,10 @@ def run():
     except BaseException:
         device.FBDelete()
         raise
-    if fb.FBApplication().ApplicationState == fb.FBApplicationState.kFBInteractive:
+    app_state = fb.FBApplication().ApplicationState
+    if app_state == fb.FBApplicationState.kFBInteractive:
         run_on_idle(fb, check_binding(fb, device))
-    elif fresh_standalone:
+    elif fresh_standalone or app_state == fb.FBApplicationState.kFBMobuPy:
         check_bookmark_persistence(fb, device)
         check_lens_fbx_persistence(fb)
     else:
@@ -260,6 +261,7 @@ def check_curve_cleanup(fb, device):
     player = fb.FBPlayerControl()
     original_take, original_time = system.CurrentTake, system.LocalTime
     original_loop = player.LoopStart, player.LoopStop
+    original_snap = player.SnapMode
     camera = fb.FBCamera("Cleanup regression camera")
     take = fb.FBTake("Cleanup regression take")
     system.Scene.Takes.append(take)
@@ -286,6 +288,7 @@ def check_curve_cleanup(fb, device):
     def rotation_at(t):
         player.Goto(t)
         system.Scene.Evaluate()
+        assert system.LocalTime.Get() == t.Get(), "Expected to evaluate the exact subframe key"
         matrix = fb.FBMatrix()
         # This unparented camera's world rotation includes its model rotation order.
         camera.GetMatrix(matrix, fb.FBModelTransformationType.kModelRotation, True)
@@ -295,6 +298,7 @@ def check_curve_cleanup(fb, device):
         device.PropertyList.Find(name)()
 
     try:
+        player.SnapMode = fb.FBTransportSnapMode.kFBTransportSnapModeNoSnap
         check_rotation_order(fb, camera)
         camera.RotationOrder = fb.FBModelRotationOrder.kFBEulerXZY
         camera.Rotation.SetAnimated(True)
@@ -420,6 +424,7 @@ def check_curve_cleanup(fb, device):
         system.CurrentTake = original_take
         player.LoopStart, player.LoopStop = original_loop
         player.Goto(original_time)
+        player.SnapMode = original_snap
         camera.FBDelete()
         take.FBDelete()
 
