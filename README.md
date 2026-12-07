@@ -27,12 +27,24 @@ The launcher displays the active encoder, DCC capture, connected clients, viewer
 - `tests/` — Wire protocol, IPC, camera modifiers, WGL frame transport, responsive HUD layout, high-DPI touch and H.264 compositing/encoding tests
 - `plugins/motionbuilder/` — Native OpenReality device and SDK-independent OpenGL frame bridge
 - `cmake/` — CMake modules (`FindMbedTLS.cmake`) and MbedTLS user config bridging `FetchContent` dependencies
-- `scripts/` — Plug-in installation, program-scoped Windows Firewall rules and Windows release packaging
+- `scripts/` — Build, plug-in installation, program-scoped Windows Firewall rules and Windows release packaging
 - `hud/` — Vite, TypeScript and Preact Web HUD. CEF loads the built bundle offline at `vcam://hud/index.html`. The browser preview runs a mock host implementing the same [JSON Bridge v1](hud/docs/HUD_BRIDGE_SCHEMA.md).
 
 ## Build (Windows x64 + VS 2026 / MSVC + Ninja)
 
-Build the HUD bundle first using the commands below. From a Visual Studio x64 developer prompt, configure and build the gateway and run CTest.
+Double-click `build.cmd` in the repository root or run it from a terminal. It loads the Visual Studio x64 toolchain, installs HUD dependencies from the lockfile, then builds the HUD, gateway, launcher, CEF helper and MotionBuilder plug-in. Native outputs go to `build/` and the HUD bundle goes to `hud/dist/`.
+
+Install PowerShell 7.2 or later, Visual Studio 2026 or Build Tools with the x64 C++ toolchain and Windows SDK, CMake 3.25 or later, Ninja, Git, Perl, Python 3, Node.js, and the pnpm version pinned in `hud/package.json`. Visual Studio's CMake tools component can provide CMake and Ninja. The default plug-in build expects the MotionBuilder 2026 OpenReality SDK. The first build fetches dependencies, including the CEF runtime. The console shows dependency download and extraction steps, and prints the current build stage and elapsed time every 10 seconds during long steps.
+
+```powershell
+.\build.cmd -Test
+.\build.cmd -MobuSdkDir 'D:\Autodesk\MotionBuilder\MotionBuilder 2026\OpenRealitySDK'
+.\build.cmd -GatewayOnly
+```
+
+`-Test` runs the HUD suite and CTest. `-GatewayOnly` skips the MotionBuilder SDK and writes to `build-gateway/`. Use `-CefRoot` to point to a matching pre-extracted CEF distribution. Running without arguments pauses at the end so the result stays visible when launched from Explorer.
+
+For a manual build, build the HUD first using the commands in [Web HUD Preview & Build](#web-hud-preview--build). Then run these commands in a Visual Studio x64 developer prompt.
 
 ```bat
 cmake --preset windows-relwithdebinfo -DVCAM_ENABLE_CEF_HUD=ON
@@ -108,16 +120,9 @@ Open **VIEWFINDER → UI scale** to resize the controls from 0.75× to 1.50×. T
 
 ## Build and install the MotionBuilder device
 
-Build one DLL per MotionBuilder release. From a Windows command prompt in the repository root, use the x64 release CRT and the SDK belonging to the host you will launch (adjust the Visual Studio and SDK paths below if installed elsewhere).
+Build one DLL per MotionBuilder release using the x64 release CRT and the SDK belonging to the host you will launch. For 2026, use `build.cmd` as described in [Build](#build-windows-x64--vs-2026--msvc--ninja).
 
-```bat
-call "<VS_INSTALL_DIR>\VC\Auxiliary\Build\vcvars64.bat"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVCAM_BUILD_MOBU_PLUGIN=ON "-DMOBU_SDK_DIR=C:/Program Files/Autodesk/MotionBuilder 2026/OpenRealitySDK"
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-For 2024, configure a separate build against your installed 2024 SDK. Substitute its actual path.
+For 2024, configure a separate build from a Visual Studio x64 developer prompt. Substitute the actual path to your 2024 SDK.
 
 ```bat
 cmake -S . -B build-2024 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVCAM_BUILD_MOBU_PLUGIN=ON "-DMOBU_SDK_DIR=C:/Program Files/Autodesk/MotionBuilder 2024/OpenRealitySDK"
@@ -175,7 +180,7 @@ Use **Clean Last Rec** for the most recent recording or **Clean Full Take** for 
 
 ## Build a release ZIP
 
-Build the HUD, gateway, native launcher, CEF helper and 2026 plug-in first. From the repository root, run PowerShell 7.2 or later.
+Run `build.cmd` first to build the HUD, gateway, native launcher, CEF helper and 2026 plug-in. Then run this command from the repository root in PowerShell 7.2 or later.
 
 ```powershell
 pwsh -NoProfile -File scripts/package_release.ps1 -Version 0.1.0 -SmokeTest

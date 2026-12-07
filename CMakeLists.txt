@@ -34,6 +34,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls.git
   GIT_TAG v3.6.3
   GIT_SHALLOW TRUE
+  GIT_PROGRESS TRUE
   GIT_SUBMODULES_RECURSE TRUE
 )
 FetchContent_MakeAvailable(mbedtls)
@@ -77,6 +78,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
   GIT_TAG v0.24.9
   GIT_SHALLOW TRUE
+  GIT_PROGRESS TRUE
   GIT_SUBMODULES "deps/libjuice" "deps/libsrtp" "deps/plog" "deps/usrsctp"
   GIT_SUBMODULES_RECURSE TRUE
 )
