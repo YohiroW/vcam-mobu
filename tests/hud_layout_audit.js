@@ -216,6 +216,41 @@ async function assertSticks(visible) {
   throw new Error('Native tap did not set STICKS to ' + visible)
 }
 
+function touchTarget(element) {
+  const box = element.getBoundingClientRect()
+  const x = box.left + box.width / 2
+  const y = box.top + box.height / 2
+  check(box.width > 0 && box.height > 0 && element.contains(document.elementFromPoint(x, y)),
+    'Select target is outside the HUD view or blocked: ' + name(element))
+  return [x / window.innerWidth, y / window.innerHeight]
+}
+
+async function auditLanguageSelect(step) {
+  const selector = '[data-control="hud-language"]'
+  if (step === 'trigger') {
+    await click(one('.rail-key[data-tab="viewfinder"]'))
+    const select = one(selector)
+    select.scrollIntoView({ block: 'center' })
+    await frame()
+    return touchTarget(select)
+  }
+
+  const select = one(selector)
+  if (step === 'option') {
+    const deadline = performance.now() + 1200
+    while (!select.matches(':open') && performance.now() < deadline) {
+      await frame()
+    }
+    check(select.matches(':open'), 'Native tap did not open the HUD language list')
+    await frame()
+    return touchTarget(select.querySelector('option[value="zh-CN"]'))
+  }
+
+  await frame()
+  check(!select.matches(':open') && select.value === 'zh-CN', 'HUD language list did not close with the new value')
+  await click(one('.panel header button'))
+}
+
 // Walk the actual stepper to catch collisions on either side of the compact-bar and stick breakpoints.
 async function auditScaleSteps({ width, height }) {
   const menu = () => one('.rail.left .rail-key[data-tab="viewfinder"]')
@@ -247,7 +282,7 @@ async function auditScaleSteps({ width, height }) {
 const receive = window.vcamHud.onHostMessageJson
 window.vcamHud.onHostMessageJson = async (raw) => {
   const message = JSON.parse(raw)
-  if (!['auditLayout', 'auditScaleSteps', 'assertSticks'].includes(message.type)) {
+  if (!['auditLayout', 'auditScaleSteps', 'assertSticks', 'auditLanguageSelect'].includes(message.type)) {
     receive(raw)
     return
   }
@@ -257,6 +292,8 @@ window.vcamHud.onHostMessageJson = async (raw) => {
       result = await audit(message)
     } else if (message.type === 'auditScaleSteps') {
       await auditScaleSteps(message)
+    } else if (message.type === 'auditLanguageSelect') {
+      result = await auditLanguageSelect(message.step)
     } else {
       await assertSticks(message.visible)
     }

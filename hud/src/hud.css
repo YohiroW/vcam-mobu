@@ -797,6 +797,19 @@ select,
   padding: 6px;
   width: 100%;
 }
+/* Keep option lists in the view texture captured by offscreen CEF. */
+.select > select,
+.select > select::picker(select) {
+  appearance: base-select;
+}
+.select > select::picker(select) {
+  background: #1b252c;
+  border: 1px solid var(--hair);
+  border-radius: 4px;
+}
+.panel-scroll .select option {
+  min-height: var(--touch);
+}
 .switch,
 .list-item {
   width: 100%;

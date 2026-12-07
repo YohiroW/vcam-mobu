@@ -59,7 +59,7 @@ void checkPaint(vcam::IHudRenderer& hud, const vcam::TestPatternSource& source, 
 }
 
 struct TouchResults {
-  std::atomic<bool> ready{}, auditReady{}, bothMoving{}, neutral{}, killRoll{};
+  std::atomic<bool> ready{}, auditReady{}, bothMoving{}, neutral{}, killRoll{}, languageSelected{};
   std::mutex mutex;
   std::condition_variable reply;
   Json report;
@@ -91,6 +91,8 @@ struct TouchResults {
       }
     } else if (cmd["type"] == "setModifiers" && cmd.value("killRoll", false)) {
       killRoll = true;
+    } else if (cmd["type"] == "setLanguage" && cmd["language"] == "zh-CN") {
+      languageSelected = true;
     }
   }
 
@@ -105,6 +107,31 @@ struct TouchResults {
     return report.value("result", Json{});
   }
 };
+
+void tapHud(vcam::IHudRenderer& hud, const std::array<float, 2>& center) {
+  vcam::TouchMessage touch{
+      vcam::TouchEventKind::Start,
+      {{.normX = center[0], .normY = center[1], .fingerId = 3, .valid = true}}};
+  hud.sendTouch(touch);
+  touch.kind = vcam::TouchEventKind::End;
+  hud.sendTouch(touch);
+}
+
+void checkLanguageSelect(vcam::IHudRenderer& hud, TouchResults& results) {
+  results.languageSelected = false;
+  auto probe = [&](const char* step) {
+    return results.probe(hud, {{"type", "auditLanguageSelect"}, {"step", step}});
+  };
+  require(eventually([&] { return hud.latestFrame().gpuTexture.Get() != nullptr; }), "No initial HUD paint");
+  const auto before = hud.latestFrame().generation;
+  const auto trigger = probe("trigger").get<std::array<float, 2>>();
+  require(eventually([&] { return hud.latestFrame().generation > before; }), "No language panel paint");
+  tapHud(hud, trigger);
+  tapHud(hud, probe("option").get<std::array<float, 2>>());
+  require(eventually([&] { return results.languageSelected.load(); }, 1200ms),
+          "Native tap did not select Simplified Chinese in the HUD language list");
+  probe("selected");
+}
 
 void checkTouches(vcam::IHudRenderer& hud, TouchResults& results, const vcam::HudViewportLayout& layout,
                   const Json& controls) {
@@ -130,16 +157,10 @@ void checkTouches(vcam::IHudRenderer& hud, TouchResults& results, const vcam::Hu
   hud.sendTouch(drag);
   require(eventually([&] { return results.neutral.load(); }, 250ms), "No zero-vector flush on release");
 
-  auto tap = [&](const char* control) {
-    vcam::TouchMessage touch{vcam::TouchEventKind::Start, {point(3, control)}};
-    hud.sendTouch(touch);
-    touch.kind = vcam::TouchEventKind::End;
-    hud.sendTouch(touch);
-  };
-  tap("kill");
+  tapHud(hud, controls.at("kill").get<std::array<float, 2>>());
   require(eventually([&] { return results.killRoll.load(); }), "High-DPI tap missed KILL ROLL");
   for (bool visible : {false, true}) {
-    tap("toggle");
+    tapHud(hud, controls.at("toggle").get<std::array<float, 2>>());
     results.probe(hud, {{"type", "assertSticks"}, {"visible", visible}});
   }
   std::cout << std::format("[Touch] {}x{} @ {}x: two sticks, release, KILL ROLL, STICKS off/on passed\n",
@@ -233,6 +254,11 @@ void runHudE2ePerf(const char* hudDir) {
   state["transport"]["isRecording"] = true;
   state["takes"] = Json::array({{{"name", "Take 001"}, {"startFrame", 0}, {"stopFrame", 300}}});
   state["bookmarks"] = Json::array({{{"id", "bm-1"}, {"name", "Wide"}, {"index", 1}, {"focalLengthMm", 35}}});
+  state["viewfinder"]["language"] = "en";
+  state["viewfinder"]["resolvedLanguage"] = "en";
+  hud->postHostMessageJson(snapshot.dump());
+  checkLanguageSelect(*hud, results);
+
   for (const char* lang : {"en", "zh-CN"}) {
     state["viewfinder"]["language"] = lang;
     state["viewfinder"]["resolvedLanguage"] = lang;
@@ -262,6 +288,10 @@ void runHudE2ePerf(const char* hudDir) {
         checkPaint(*hud, source, width, height);
         if (layout.deviceScaleFactor > 1 && scale >= 1) {
           checkTouches(*hud, results, layout, report);
+        }
+        if (width == 2390 && scale == 1.5 && state["viewfinder"]["language"] == "en") {
+          checkLanguageSelect(*hud, results);
+          hud->postHostMessageJson(snapshot.dump());
         }
       }
       results.probe(*hud, {{"type", "auditScaleSteps"}, {"width", layout.logicalWidth}, {"height", layout.logicalHeight}});
